@@ -34,7 +34,7 @@ export default function ObjectDetails({ item, bucketConfig, open, onOpenChange }
 
     try {
         if (isFile) {
-            const { base64, contentType } = await getObjectContent(bucketConfig, fullPath);
+            const { base64, contentType } = await getObjectContent(bucketConfig.id, fullPath);
             const byteCharacters = atob(base64);
             const byteNumbers = new Array(byteCharacters.length).fill(0).map((_, i) => byteCharacters.charCodeAt(i));
             const byteArray = new Uint8Array(byteNumbers);
@@ -50,7 +50,7 @@ export default function ObjectDetails({ item, bucketConfig, open, onOpenChange }
             window.URL.revokeObjectURL(blobUrl);
         } else {
             // It's a folder, zip it
-            const base64Zip = await getFolderContentsAsZip(bucketConfig, fullPath);
+            const base64Zip = await getFolderContentsAsZip(bucketConfig.id, fullPath);
             const link = document.createElement('a');
             link.href = `data:application/zip;base64,${base64Zip}`;
             link.download = `${name}.zip`;

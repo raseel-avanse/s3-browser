@@ -141,6 +141,8 @@ npm start
 3. Click **Test** to validate the connection
 4. Click **Browse** once connected
 
+When you **edit** a bucket, the credential fields start blank: stored keys are never sent back to the browser. Leave them blank to keep the stored values, or type new values to replace them.
+
 ### AWS Session Token
 
 Session tokens are required when using temporary credentials from:
@@ -186,25 +188,28 @@ CLAMAV_SOCKET="/var/run/clamav/clamd.ctl"
 
 All S3 operations run exclusively as **Next.js Server Actions** — no AWS SDK code runs in the browser. This eliminates:
 - CORS issues (no browser→S3 requests)
-- Credential exposure (keys never sent to client)
+- Credential exposure: AWS keys are stored encrypted in PostgreSQL and are never sent to the browser
 
-| Operation            | Implementation          |
-|----------------------|-------------------------|
-| List folder contents | Server action           |
-| Download file        | Server action (base64)  |
-| Download folder/ZIP  | Server action (base64)  |
-| Bulk download        | Server action (base64)  |
-| Upload file          | Server action           |
-| Validate connection  | Server action           |
+**How a request is authorized.** The browser passes only a **bucket ID** to each Server Action. On the server, `resolveBucketAccess` (`src/lib/s3-authz.ts`) checks the session, the user's role, and that the user owns or is assigned the bucket, then loads and decrypts the bucket's keys itself. Keys and prefixes are also checked against the bucket's **root folder**, so a user cannot read or write outside it. Denials are written to the audit log. Bucket API responses (`/api/buckets`) return `has_credentials` / `has_session_token` flags instead of key values.
 
-Bucket configurations (names, credentials) are stored in **browser localStorage** per user account. No backend database is required.
+| Operation            | Implementation          | Minimum role |
+|----------------------|-------------------------|--------------|
+| List folder contents | Server action           | viewer       |
+| Download file        | Server action (base64)  | viewer       |
+| Download folder/ZIP  | Server action (base64)  | viewer       |
+| Bulk download        | Server action (base64)  | viewer       |
+| Test connection      | Server action           | viewer       |
+| Upload file          | Server action           | uploader     |
+| Create folder / move | Server action           | uploader     |
+| Delete               | Server action           | admin        |
+
+Users, sessions, bucket configurations (with encrypted credentials), bucket assignments and audit logs are stored in **PostgreSQL** (see `scripts/schema.sql`).
 
 ## Limitations
 
 - **File upload limit:** configurable per bucket (default 10MB, max 50MB)
 - **Large file downloads:** Files are buffered in server memory before streaming to the client. Very large files (>500MB) may be slow or time out.
-- **No persistence:** Bucket configs are stored in localStorage — clearing browser data removes them.
-- **Authentication:** Basic username/password stored in memory (not production-grade auth).
+- **Credential-less buckets:** a bucket saved without keys uses the server's own AWS credential chain (instance role, env vars). Only grant the server role access to buckets every bucket-creator may see.
 
 ## License
 

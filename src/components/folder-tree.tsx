@@ -32,14 +32,14 @@ function FolderNode({ config, rootPrefix, prefix, label, depth, selected, onSele
     try {
       // Children are fetched lazily on expand, so a deep bucket costs nothing
       // until the user actually navigates into it.
-      const result = await listObjects(config, prefix);
+      const result = await listObjects(config.id, prefix);
       setChildren(result.folders.map((f) => f.Prefix));
     } catch {
       setChildren([]);
     } finally {
       setIsLoading(false);
     }
-  }, [config, prefix, children, isLoading]);
+  }, [config.id, prefix, children, isLoading]);
 
   useEffect(() => {
     if (isOpen) loadChildren();

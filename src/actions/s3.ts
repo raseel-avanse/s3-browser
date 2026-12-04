@@ -1,45 +1,32 @@
 'use server';
 
-import { S3Client, ListObjectsV2Command, GetObjectCommand, ListObjectsV2CommandOutput, _Object, GetObjectCommandOutput, PutObjectCommand } from "@aws-sdk/client-s3";
+import { S3Client, ListObjectsV2Command, GetObjectCommand, ListObjectsV2CommandOutput, _Object, GetObjectCommandOutput } from "@aws-sdk/client-s3";
 import { Upload } from "@aws-sdk/lib-storage";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
-import { z } from "zod";
-import type { S3ClientConfig } from "@aws-sdk/client-s3";
-import type { Bucket } from "@/context/BucketContext";
 import JSZip from "jszip";
-import { getCurrentUserOptional } from "@/lib/session";
 import { createAuditLog } from "@/lib/audit";
+import { resolveBucketAccess, NotAuthorizedError } from "@/lib/s3-authz";
+import { assertReadableWithinRoot, assertWithinRoot, UnsafeKeyError } from "@/lib/s3-keys";
 import { effectiveMaxUploadSize } from "@/lib/upload-limits";
 import { scanBuffer } from "@/lib/malware-scan";
 import { markObjectUnscanned, clearUnscannedFlag, getUnscannedKeys, markObjectClean, clearCleanFlag, getCleanKeys } from "@/lib/scan-status";
 
-const S3ConfigSchema = z.object({
-  accessKeyId: z.string().optional(),
-  secretAccessKey: z.string().optional(),
-  sessionToken: z.string().optional(),
-  region: z.string().min(1, { message: "Region is required." }),
-  bucket: z.string().min(1, { message: "Bucket name is required." }),
-});
+/**
+ * Every action here takes a bucket ID, never a bucket config. The server
+ * checks the caller's session, role and access to that bucket, then loads and
+ * decrypts the bucket's credentials itself (see `resolveBucketAccess`).
+ * Decrypted AWS keys never travel to or from the browser.
+ */
 
-type S3Config = z.infer<typeof S3ConfigSchema>;
-
-function getS3Client(config: S3Config): S3Client {
-    const s3ClientOptions: S3ClientConfig = {
-      region: config.region,
-    };
-
-    if (config.accessKeyId && config.secretAccessKey) {
-      s3ClientOptions.credentials = {
-        accessKeyId: config.accessKeyId,
-        secretAccessKey: config.secretAccessKey,
-        sessionToken: config.sessionToken,
-      };
-    }
-    return new S3Client(s3ClientOptions);
+/** Turn an authorization or key error into a message that is safe to show. */
+function safeMessage(error: unknown, fallback: string): string {
+  if (error instanceof NotAuthorizedError) return error.message;
+  if (error instanceof UnsafeKeyError) return 'Invalid object path.';
+  return fallback;
 }
 
 export async function listObjects(
-  config: Bucket,
+  bucketId: string,
   prefix: string,
   options?: { limit?: number; continuationToken?: string }
 ): Promise<{
@@ -48,14 +35,15 @@ export async function listObjects(
   nextContinuationToken?: string;
   isComplete: boolean;
 }> {
-  const s3Client = getS3Client(config);
+  const { s3Client, bucket, root } = await resolveBucketAccess(bucketId, 'read');
+  assertReadableWithinRoot(root, prefix);
   const folders: { Prefix: string }[] = [];
   const files: { Key?: string; LastModified?: Date; Size?: number; scanStatus?: 'unscanned' | 'clean' }[] = [];
   let continuationToken: string | undefined = options?.continuationToken;
 
   do {
     const command = new ListObjectsV2Command({
-      Bucket: config.bucket,
+      Bucket: bucket.bucket_name,
       Prefix: prefix,
       Delimiter: "/",
       ContinuationToken: continuationToken,
@@ -80,13 +68,12 @@ export async function listObjects(
 
   // Annotate files with their malware-scan status: 'unscanned' (fail-open) or
   // 'clean' (scanned OK). Files in neither set are left undefined (unknown).
-  const bucketId = Number(config.id);
-  if (!Number.isNaN(bucketId) && files.length > 0) {
+  if (files.length > 0) {
     try {
       const keys = files.map((f) => f.Key).filter((k): k is string => !!k);
       const [unscanned, clean] = await Promise.all([
-        getUnscannedKeys(bucketId, keys),
-        getCleanKeys(bucketId, keys),
+        getUnscannedKeys(bucket.id, keys),
+        getCleanKeys(bucket.id, keys),
       ]);
       if (unscanned.size > 0 || clean.size > 0) {
         for (const f of files) {
@@ -103,14 +90,22 @@ export async function listObjects(
   return { folders, files, nextContinuationToken: continuationToken, isComplete: !continuationToken };
 }
 
-export async function validateS3Connection(config: S3Config): Promise<{ success: boolean; message: string }> {
+/**
+ * Check that the stored credentials for a bucket can list it. Credentials are
+ * read from the database, never supplied by the caller.
+ */
+export async function testBucketConnection(bucketId: string): Promise<{ success: boolean; message: string }> {
+  let bucketName = '';
+  let region = '';
   try {
-    const validatedConfig = S3ConfigSchema.parse(config);
-    const s3Client = getS3Client(validatedConfig);
+    const { s3Client, bucket, root } = await resolveBucketAccess(bucketId, 'test-connection');
+    bucketName = bucket.bucket_name;
+    region = bucket.region;
 
     const command = new ListObjectsV2Command({
-      Bucket: validatedConfig.bucket,
+      Bucket: bucket.bucket_name,
       MaxKeys: 1,
+      ...(root ? { Prefix: root } : {}),
     });
 
     await s3Client.send(command);
@@ -119,60 +114,60 @@ export async function validateS3Connection(config: S3Config): Promise<{ success:
   } catch (error: any) {
     let errorMessage = "An unknown error occurred.";
 
-    if (error.name === 'NoSuchBucket') {
-      errorMessage = `Bucket "${config.bucket}" does not exist in region "${config.region}".`;
+    if (error instanceof NotAuthorizedError) {
+      errorMessage = error.message;
+    } else if (error.name === 'NoSuchBucket') {
+      errorMessage = `Bucket "${bucketName}" does not exist in region "${region}".`;
     } else if (error.name === 'InvalidAccessKeyId' || error.name === 'SignatureDoesNotMatch') {
       errorMessage = "Invalid AWS Access Key ID or Secret Access Key.";
-    } else if (error.code === 'PermanentRedirect') {
+    } else if (error.code === 'PermanentRedirect' || error.name === 'PermanentRedirect') {
       errorMessage = `The bucket is in a different region. Please verify the bucket's region.`;
     } else if (error.name === 'AccessDenied' || error.Code === 'AccessDenied') {
         errorMessage = `Access Denied. If this is a public bucket, leave credentials empty. Otherwise, please check your credentials and bucket permissions.`;
-    } else if (error instanceof z.ZodError) {
-      errorMessage = "Invalid input data.";
     } else {
-       errorMessage = error.message || "Failed to connect to S3.";
+       errorMessage = "Failed to connect to S3.";
     }
-    
+
     console.error("S3 Connection Error:", error);
     return { success: false, message: errorMessage };
   }
 }
 
-export async function getObjectUrl(config: Bucket, key: string): Promise<string> {
-  const s3Client = getS3Client(config);
-  const command = new GetObjectCommand({ Bucket: config.bucket, Key: key });
+export async function getObjectUrl(bucketId: string, key: string): Promise<string> {
+  const { s3Client, bucket, root, user } = await resolveBucketAccess(bucketId, 'read');
+  assertReadableWithinRoot(root, key);
+  const command = new GetObjectCommand({ Bucket: bucket.bucket_name, Key: key });
   const url = await getSignedUrl(s3Client, command, { expiresIn: 3600 }); // URL expires in 1 hour
-  const user = await getCurrentUserOptional();
   await createAuditLog({
     user_id: user?.id,
     username: user?.username,
     action: 'file.download',
     resource_type: 's3_object',
     resource_id: key,
-    details: { bucket: config.bucket, key, method: 'presigned_url' },
+    details: { bucket: bucket.bucket_name, key, method: 'presigned_url' },
     status: 'success',
   });
   return url;
 }
 
 export async function getObjectContent(
-  config: Bucket,
+  bucketId: string,
   key: string
 ): Promise<{ base64: string; contentType: string }> {
-  const s3Client = getS3Client(config);
-  const command = new GetObjectCommand({ Bucket: config.bucket, Key: key });
+  const { s3Client, bucket, root, user } = await resolveBucketAccess(bucketId, 'read');
+  assertReadableWithinRoot(root, key);
+  const command = new GetObjectCommand({ Bucket: bucket.bucket_name, Key: key });
   const response = await s3Client.send(command);
   const buffer = await streamToBuffer(response.Body);
   const base64 = buffer.toString("base64");
   const contentType = response.ContentType || "application/octet-stream";
-  const user = await getCurrentUserOptional();
   await createAuditLog({
     user_id: user?.id,
     username: user?.username,
     action: 'file.download',
     resource_type: 's3_object',
     resource_id: key,
-    details: { bucket: config.bucket, key, method: 'content', content_type: contentType },
+    details: { bucket: bucket.bucket_name, key, method: 'content', content_type: contentType },
     status: 'success',
   });
   return { base64, contentType };
@@ -186,14 +181,15 @@ async function streamToBuffer(stream: GetObjectCommandOutput['Body']): Promise<B
     return Buffer.from(byteArray);
 }
 
-export async function getFolderContentsAsZip(config: Bucket, prefix: string): Promise<string> {
-    const s3Client = getS3Client(config);
+export async function getFolderContentsAsZip(bucketId: string, prefix: string): Promise<string> {
+    const { s3Client, bucket, root, user } = await resolveBucketAccess(bucketId, 'read');
+    assertReadableWithinRoot(root, prefix);
     const zip = new JSZip();
     let continuationToken: string | undefined = undefined;
 
     do {
         const command = new ListObjectsV2Command({
-            Bucket: config.bucket,
+            Bucket: bucket.bucket_name,
             Prefix: prefix,
             ContinuationToken: continuationToken,
         });
@@ -202,7 +198,7 @@ export async function getFolderContentsAsZip(config: Bucket, prefix: string): Pr
         if (response.Contents) {
             for (const item of response.Contents) {
                 if (item.Key && item.Size! > 0) { // Don't add empty objects (like folders)
-                    const getObjectCmd = new GetObjectCommand({ Bucket: config.bucket, Key: item.Key });
+                    const getObjectCmd = new GetObjectCommand({ Bucket: bucket.bucket_name, Key: item.Key });
                     const objectResponse = await s3Client.send(getObjectCmd);
 
                     if (objectResponse.Body) {
@@ -218,14 +214,13 @@ export async function getFolderContentsAsZip(config: Bucket, prefix: string): Pr
     } while (continuationToken);
 
     const content = await zip.generateAsync({ type: "base64" });
-    const user = await getCurrentUserOptional();
     await createAuditLog({
       user_id: user?.id,
       username: user?.username,
       action: 'file.download.folder',
       resource_type: 's3_object',
       resource_id: prefix,
-      details: { bucket: config.bucket, prefix },
+      details: { bucket: bucket.bucket_name, prefix },
       status: 'success',
     });
     return content;
@@ -251,8 +246,10 @@ async function fetchAllObjectKeys(s3Client: S3Client, bucket: string, prefix: st
     return allObjects;
 }
 
-export async function getItemsAsZip(config: Bucket, items: {key: string, type: 'file' | 'folder'}[]): Promise<string> {
-    const s3Client = getS3Client(config);
+export async function getItemsAsZip(bucketId: string, items: {key: string, type: 'file' | 'folder'}[]): Promise<string> {
+    const { s3Client, bucket, root, user } = await resolveBucketAccess(bucketId, 'read');
+    if (!Array.isArray(items) || items.length === 0) throw new UnsafeKeyError('No items selected.');
+    for (const item of items) assertReadableWithinRoot(root, item?.key);
     const zip = new JSZip();
 
     // Find the common base path for all selected items
@@ -265,10 +262,10 @@ export async function getItemsAsZip(config: Bucket, items: {key: string, type: '
 
     for (const item of items) {
         if (item.type === 'folder') {
-            const objectsInFolder = await fetchAllObjectKeys(s3Client, config.bucket, item.key);
+            const objectsInFolder = await fetchAllObjectKeys(s3Client, bucket.bucket_name, item.key);
             for (const obj of objectsInFolder) {
                  if (obj.Key && obj.Size! > 0) {
-                    const getObjectCmd = new GetObjectCommand({ Bucket: config.bucket, Key: obj.Key });
+                    const getObjectCmd = new GetObjectCommand({ Bucket: bucket.bucket_name, Key: obj.Key });
                     const objectResponse = await s3Client.send(getObjectCmd);
                     if (objectResponse.Body) {
                         const buffer = await streamToBuffer(objectResponse.Body);
@@ -279,7 +276,7 @@ export async function getItemsAsZip(config: Bucket, items: {key: string, type: '
             }
         } else { // It's a file
             if (item.key) {
-                const getObjectCmd = new GetObjectCommand({ Bucket: config.bucket, Key: item.key });
+                const getObjectCmd = new GetObjectCommand({ Bucket: bucket.bucket_name, Key: item.key });
                 const objectResponse = await s3Client.send(getObjectCmd);
                  if (objectResponse.Body) {
                     const buffer = await streamToBuffer(objectResponse.Body);
@@ -291,15 +288,14 @@ export async function getItemsAsZip(config: Bucket, items: {key: string, type: '
     }
 
     const content = await zip.generateAsync({ type: "base64" });
-    const user = await getCurrentUserOptional();
     await createAuditLog({
       user_id: user?.id,
       username: user?.username,
       action: 'file.download.batch',
       resource_type: 's3_object',
-      resource_id: config.bucket,
+      resource_id: bucket.bucket_name,
       details: {
-        bucket: config.bucket,
+        bucket: bucket.bucket_name,
         item_count: items.length,
         keys: items.map(i => i.key),
       },
@@ -309,14 +305,17 @@ export async function getItemsAsZip(config: Bucket, items: {key: string, type: '
 }
 
 export async function uploadObject(
-    config: Bucket,
+    bucketId: string,
     file: File,
     key: string,
-    onProgress?: (progress: number) => void
 ): Promise<{ success: boolean; message: string }> {
     try {
-        // Validate file size against the bucket's configured limit (default 10MB).
-        const maxSize = effectiveMaxUploadSize(config.maxUploadSize);
+        const { s3Client, bucket, root, user } = await resolveBucketAccess(bucketId, 'upload');
+        assertWithinRoot(root, key);
+
+        // Validate file size against the bucket's configured limit (default
+        // 10MB). The limit comes from the database, not the client.
+        const maxSize = effectiveMaxUploadSize(bucket.max_upload_size);
         if (file.size > maxSize) {
             return {
                 success: false,
@@ -324,14 +323,9 @@ export async function uploadObject(
             };
         }
 
-        const s3Client = getS3Client(config);
-
         // Convert File to ArrayBuffer
         const arrayBuffer = await file.arrayBuffer();
         const buffer = Buffer.from(arrayBuffer);
-
-        const user = await getCurrentUserOptional();
-        const bucketId = Number(config.id);
 
         // Malware scan BEFORE upload. Infected files are rejected outright;
         // if the scanner is unavailable we fail open (see scanBuffer).
@@ -344,7 +338,7 @@ export async function uploadObject(
               resource_type: 's3_object',
               resource_id: key,
               details: {
-                bucket: config.bucket,
+                bucket: bucket.bucket_name,
                 key,
                 size_bytes: file.size,
                 reason: 'malware_detected',
@@ -368,7 +362,7 @@ export async function uploadObject(
         const upload = new Upload({
             client: s3Client,
             params: {
-                Bucket: config.bucket,
+                Bucket: bucket.bucket_name,
                 Key: key,
                 Body: buffer,
                 ContentType: file.type || 'application/octet-stream',
@@ -380,21 +374,19 @@ export async function uploadObject(
         // Track scan status so the browser can flag files. The unscanned and
         // clean records are mutually exclusive — a re-upload flips one to the
         // other, so we always clear the opposite flag.
-        if (!Number.isNaN(bucketId)) {
-            try {
-                if (scan.status === 'unscanned') {
-                    await markObjectUnscanned(bucketId, key, scan.error);
-                    await clearCleanFlag(bucketId, key);
-                } else {
-                    await markObjectClean(bucketId, key);
-                    await clearUnscannedFlag(bucketId, key);
-                }
-            } catch (e) {
-                console.error('[Upload] Failed to record scan status:', e);
+        try {
+            if (scan.status === 'unscanned') {
+                await markObjectUnscanned(bucket.id, key, scan.error);
+                await clearCleanFlag(bucket.id, key);
+            } else {
+                await markObjectClean(bucket.id, key);
+                await clearUnscannedFlag(bucket.id, key);
             }
+        } catch (e) {
+            console.error('[Upload] Failed to record scan status:', e);
         }
         if (scan.status === 'unscanned') {
-            console.warn(`[Upload] Object uploaded WITHOUT malware scan (fail-open): ${config.bucket}/${key} — ${scan.error ?? 'scanner unavailable'}`);
+            console.warn(`[Upload] Object uploaded WITHOUT malware scan (fail-open): ${bucket.bucket_name}/${key} — ${scan.error ?? 'scanner unavailable'}`);
         }
 
         await createAuditLog({
@@ -404,7 +396,7 @@ export async function uploadObject(
           resource_type: 's3_object',
           resource_id: key,
           details: {
-            bucket: config.bucket,
+            bucket: bucket.bucket_name,
             key,
             size_bytes: file.size,
             content_type: file.type || 'application/octet-stream',
@@ -422,10 +414,12 @@ export async function uploadObject(
                 : `File "${file.name}" uploaded successfully.`,
         };
     } catch (error: any) {
-        console.error("Upload error:", error);
+        if (!(error instanceof NotAuthorizedError) && !(error instanceof UnsafeKeyError)) {
+            console.error("Upload error:", error);
+        }
         return {
             success: false,
-            message: error.message || "Failed to upload file."
+            message: safeMessage(error, error?.message || "Failed to upload file."),
         };
     }
 }

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { validateSession } from '@/lib/auth';
 import { getBucketById, updateBucket, deleteBucket } from '@/lib/buckets';
 import { clampUploadSize } from '@/lib/upload-limits';
+import { toPublicBucket } from '@/lib/bucket-public';
 import { cookies } from 'next/headers';
 
 // GET /api/buckets/:id - Get a single bucket
@@ -35,7 +36,8 @@ export async function GET(
       return NextResponse.json({ error: 'Bucket not found' }, { status: 404 });
     }
 
-    return NextResponse.json({ bucket });
+    // Never send decrypted AWS credentials to the browser.
+    return NextResponse.json({ bucket: toPublicBucket(bucket) });
   } catch (error) {
     console.error('Get bucket error:', error);
     return NextResponse.json(
@@ -101,9 +103,7 @@ export async function PATCH(
     }
 
     // Don't return credentials in response
-    const { access_key_id: _, secret_access_key: __, session_token: ___, ...bucketWithoutCreds } = bucket;
-
-    return NextResponse.json({ bucket: bucketWithoutCreds });
+    return NextResponse.json({ bucket: toPublicBucket(bucket) });
   } catch (error) {
     console.error('Update bucket error:', error);
     return NextResponse.json(

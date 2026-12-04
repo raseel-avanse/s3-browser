@@ -1,10 +1,10 @@
 /**
- * Server-side authorization for mutating S3 operations.
+ * Server-side authorization for every S3 operation.
  *
- * Unlike the read/upload actions in `src/actions/s3.ts`, which accept a bucket
- * config (credentials included) from the client, these operations take only a
- * bucket ID. Credentials are resolved and decrypted server-side after the
- * caller's session, role, and access to that bucket have all been verified.
+ * S3 Server Actions take only a bucket ID from the client. Credentials are
+ * resolved and decrypted here, server-side, after the caller's session, role,
+ * and access to that bucket have all been verified. Decrypted keys never leave
+ * the server.
  */
 
 import { S3Client, type S3ClientConfig } from '@aws-sdk/client-s3';
@@ -14,9 +14,14 @@ import { query } from './db';
 import { createAuditLog } from './audit';
 import { normalizeRoot } from './s3-keys';
 
-export type MutationOp = 'create-folder' | 'move' | 'delete';
+export type BucketOp = 'read' | 'test-connection' | 'upload' | 'create-folder' | 'move' | 'delete';
+/** @deprecated Use `BucketOp`. Kept for existing callers. */
+export type MutationOp = Extract<BucketOp, 'create-folder' | 'move' | 'delete'>;
 
-const ALLOWED_ROLES: Record<MutationOp, string[]> = {
+export const ALLOWED_ROLES: Record<BucketOp, readonly string[]> = {
+  read: ['viewer', 'uploader', 'bucket-creator', 'admin'],
+  'test-connection': ['viewer', 'uploader', 'bucket-creator', 'admin'],
+  upload: ['uploader', 'bucket-creator', 'admin'],
   'create-folder': ['uploader', 'bucket-creator', 'admin'],
   move: ['uploader', 'bucket-creator', 'admin'],
   delete: ['admin'],
@@ -35,13 +40,16 @@ export class NotAuthorizedError extends Error {
   }
 }
 
-export interface MutationContext {
+export interface BucketContext {
   user: { id: number; username: string; role: string };
   bucket: Bucket;
   s3Client: S3Client;
   /** Normalized bucket root ('' when the whole bucket is visible). */
   root: string;
 }
+
+/** @deprecated Use `BucketContext`. */
+export type MutationContext = BucketContext;
 
 /** True when the user owns the bucket or has it assigned to them. */
 async function hasBucketAccess(bucketId: number, userId: number): Promise<boolean> {
@@ -73,12 +81,13 @@ function buildS3Client(bucket: Bucket): S3Client {
  * action needs. Throws `NotAuthorizedError` on any failure, after recording an
  * audit entry.
  */
-export async function resolveBucketForMutation(
-  bucketId: string,
-  op: MutationOp
-): Promise<MutationContext> {
+export async function resolveBucketAccess(
+  bucketId: string | number,
+  op: BucketOp
+): Promise<BucketContext> {
+  bucketId = String(bucketId);
   const user = await getCurrentUserOptional();
-  const id = Number(bucketId);
+  const id = /^[1-9][0-9]{0,15}$/.test(bucketId) ? Number(bucketId) : NaN;
 
   const deny = async (reason: string) => {
     await createAuditLog({
@@ -116,4 +125,12 @@ export async function resolveBucketForMutation(
     s3Client: buildS3Client(bucket),
     root: normalizeRoot(bucket.root_folder),
   };
+}
+
+/** Same as `resolveBucketAccess`, kept under its original name for mutations. */
+export function resolveBucketForMutation(
+  bucketId: string,
+  op: MutationOp
+): Promise<BucketContext> {
+  return resolveBucketAccess(bucketId, op);
 }

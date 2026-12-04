@@ -117,3 +117,25 @@ export function isRootPrefix(root: string | null | undefined, prefix: string): b
   const normalizedCandidate = candidate.endsWith('/') ? candidate : `${candidate}/`;
   return normalizedCandidate === normalizedRoot;
 }
+
+/**
+ * True when `keyOrPrefix` lies inside the bucket's root folder. Used to stop a
+ * caller reading outside the folder a bucket is restricted to. An empty prefix
+ * is allowed only when the bucket has no root folder.
+ *
+ * Read paths deliberately skip the stricter segment checks of
+ * `assertWithinRoot`: S3 does not interpret "." or "..", and existing objects
+ * may legitimately have such names.
+ */
+export function isWithinRoot(root: string | null | undefined, keyOrPrefix: string): boolean {
+  if (typeof keyOrPrefix !== 'string') return false;
+  const normalizedRoot = normalizeRoot(root);
+  if (normalizedRoot === '') return true;
+  return keyOrPrefix.startsWith(normalizedRoot);
+}
+
+/** Throws `UnsafeKeyError` unless `keyOrPrefix` is inside the root folder. */
+export function assertReadableWithinRoot(root: string | null | undefined, keyOrPrefix: string): string {
+  if (!isWithinRoot(root, keyOrPrefix)) throw new UnsafeKeyError();
+  return keyOrPrefix;
+}

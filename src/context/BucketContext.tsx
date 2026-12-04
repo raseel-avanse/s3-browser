@@ -5,19 +5,34 @@ import { useAuth } from './AuthContext';
 import { recordBucketEvent } from '@/actions/audit-record';
 import type { BucketPermission } from './BucketAssignmentContext';
 
+/**
+ * A bucket as the browser sees it. It deliberately carries no AWS
+ * credentials: the server loads and decrypts those itself, keyed by `id`.
+ */
 export interface Bucket {
   id: string;
   name: string;
   bucket: string;
   region: string;
-  accessKeyId?: string;
-  secretAccessKey?: string;
-  sessionToken?: string;
+  /** True when access keys are stored for this bucket (values stay server-side). */
+  hasCredentials?: boolean;
+  /** True when a session token is stored for this bucket. */
+  hasSessionToken?: boolean;
   status: 'untested' | 'connected' | 'failed';
   owner?: string;
   folder?: string;
   maxUploadSize?: number | null;
 }
+
+/**
+ * What the add/edit form sends. Credentials travel browser -> server only, and
+ * only when the user types them. On edit, blank fields keep the stored values.
+ */
+export type BucketInput = Omit<Bucket, 'id' | 'hasCredentials' | 'hasSessionToken'> & {
+  accessKeyId?: string;
+  secretAccessKey?: string;
+  sessionToken?: string;
+};
 
 export interface BucketWithPermission extends Bucket {
   permission?: BucketPermission;
@@ -28,8 +43,8 @@ interface BucketContextType {
   buckets: BucketWithPermission[];
   allBuckets: Bucket[];
   selectedBucket: BucketWithPermission | null;
-  addBucket: (bucket: Omit<Bucket, 'id'>) => void;
-  updateBucket: (id: string, bucket: Omit<Bucket, 'id'>) => void;
+  addBucket: (bucket: BucketInput) => void;
+  updateBucket: (id: string, bucket: BucketInput) => void;
   deleteBucket: (id: string) => void;
   setSelectedBucket: (bucket: BucketWithPermission | null) => void;
   getBucketById: (id: string) => BucketWithPermission | undefined;
@@ -54,9 +69,8 @@ function mapRow(row: any, statusMap: Record<string, Bucket['status']>): BucketWi
     name: row.alias,
     bucket: row.bucket_name,
     region: row.region,
-    accessKeyId: row.access_key_id,
-    secretAccessKey: row.secret_access_key,
-    sessionToken: row.session_token,
+    hasCredentials: !!row.has_credentials,
+    hasSessionToken: !!row.has_session_token,
     folder: row.root_folder,
     maxUploadSize: row.max_upload_size,
     owner: row.owner_username,
@@ -129,9 +143,8 @@ export function BucketProvider({ children }: { children: React.ReactNode }) {
       name: r.alias,
       bucket: r.bucket_name,
       region: r.region,
-      accessKeyId: r.access_key_id,
-      secretAccessKey: r.secret_access_key,
-      sessionToken: r.session_token,
+      hasCredentials: !!r.has_credentials,
+      hasSessionToken: !!r.has_session_token,
       folder: r.root_folder,
       maxUploadSize: r.max_upload_size,
       owner: r.owner_username,
@@ -140,7 +153,7 @@ export function BucketProvider({ children }: { children: React.ReactNode }) {
     [rawRows, statusMap]
   );
 
-  const addBucket = (bucket: Omit<Bucket, 'id'>) => {
+  const addBucket = (bucket: BucketInput) => {
     if (!user) return;
     (async () => {
       const res = await fetch('/api/buckets', {
@@ -170,7 +183,7 @@ export function BucketProvider({ children }: { children: React.ReactNode }) {
     })();
   };
 
-  const updateBucket = (id: string, updatedBucket: Omit<Bucket, 'id'>) => {
+  const updateBucket = (id: string, updatedBucket: BucketInput) => {
     const existing = rawRows.find(r => String(r.id) === id);
     (async () => {
       const res = await fetch(`/api/buckets/${id}`, {
@@ -182,9 +195,10 @@ export function BucketProvider({ children }: { children: React.ReactNode }) {
           bucket_name: updatedBucket.bucket,
           region: updatedBucket.region,
           root_folder: updatedBucket.folder,
-          access_key_id: updatedBucket.accessKeyId,
-          secret_access_key: updatedBucket.secretAccessKey,
-          session_token: updatedBucket.sessionToken,
+          // Blank means "keep the stored value"; send only what was typed.
+          access_key_id: updatedBucket.accessKeyId || undefined,
+          secret_access_key: updatedBucket.secretAccessKey || undefined,
+          session_token: updatedBucket.sessionToken || undefined,
           max_upload_size: updatedBucket.maxUploadSize,
         }),
       });

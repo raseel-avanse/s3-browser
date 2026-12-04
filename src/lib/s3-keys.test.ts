@@ -108,3 +108,26 @@ describe('isRootPrefix', () => {
     expect(isRootPrefix('', 'docs/')).toBe(false);
   });
 });
+
+describe('isWithinRoot / assertReadableWithinRoot', () => {
+  it('allows anything when the bucket has no root folder', async () => {
+    const { isWithinRoot } = await import('./s3-keys');
+    expect(isWithinRoot(undefined, '')).toBe(true);
+    expect(isWithinRoot('', 'any/key.pdf')).toBe(true);
+  });
+
+  it('allows keys and prefixes inside the root', async () => {
+    const { isWithinRoot } = await import('./s3-keys');
+    expect(isWithinRoot('kyc', 'kyc/')).toBe(true);
+    expect(isWithinRoot('/kyc/', 'kyc/2026/a.pdf')).toBe(true);
+  });
+
+  it('rejects the bucket top, siblings and look-alike prefixes', async () => {
+    const { isWithinRoot, assertReadableWithinRoot, UnsafeKeyError } = await import('./s3-keys');
+    expect(isWithinRoot('kyc', '')).toBe(false);
+    expect(isWithinRoot('kyc', 'payroll/')).toBe(false);
+    expect(isWithinRoot('kyc', 'kyc-archive/x')).toBe(false);
+    expect(isWithinRoot('kyc', undefined as unknown as string)).toBe(false);
+    expect(() => assertReadableWithinRoot('kyc', 'payroll/salaries.csv')).toThrow(UnsafeKeyError);
+  });
+});
