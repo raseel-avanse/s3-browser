@@ -14,7 +14,7 @@ import { Badge } from '@/components/ui/badge';
 import { CredentialsForm, type S3Config } from '@/components/credentials-form';
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from '@/components/ui/alert-dialog';
 import LoginPage from './login/page';
-import { validateS3Connection } from '@/actions/s3';
+import { testBucketConnection } from '@/actions/s3';
 import { useToast } from '@/hooks/use-toast';
 import { usePermission } from '@/hooks/use-permission';
 import { AppSidebar } from '@/components/app-sidebar';
@@ -92,7 +92,7 @@ export default function HomePage() {
 
   const handleTestConnection = async (bucket: BucketWithPermission) => {
     setTestingConnectionId(bucket.id);
-    const result = await validateS3Connection(bucket);
+    const result = await testBucketConnection(bucket.id);
     if (result.success) {
       setBucketStatus(bucket.id, 'connected');
       toast({ title: 'Success', description: result.message, duration: 500 });

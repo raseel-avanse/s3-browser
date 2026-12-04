@@ -16,7 +16,7 @@ import { Input } from "@/components/ui/input";
 import { Eye, EyeOff, Loader2 } from "lucide-react";
 import { useState } from "react";
 import { useToast } from "@/hooks/use-toast";
-import type { Bucket } from "@/context/BucketContext";
+import type { BucketInput } from "@/context/BucketContext";
 
 // Max configurable per-bucket limit in MB (mirrors MAX_CONFIGURABLE_UPLOAD_SIZE).
 const MAX_UPLOAD_SIZE_MB = 200;
@@ -40,14 +40,20 @@ const formSchema = z.object({
   ),
 });
 
-export type S3Config = Omit<Bucket, 'id' | 'status'>;
+export type S3Config = Omit<BucketInput, 'status'>;
+
+/** Existing bucket values shown when editing. Never includes credentials. */
+export type S3ConfigInitial = Omit<S3Config, 'accessKeyId' | 'secretAccessKey' | 'sessionToken'> & {
+  hasCredentials?: boolean;
+  hasSessionToken?: boolean;
+};
 
 type FormValues = z.infer<typeof formSchema>;
 
 interface CredentialsFormProps {
   onSave: (config: S3Config) => void;
   onCancel: () => void;
-  initialData?: S3Config;
+  initialData?: S3ConfigInitial;
   isEditing?: boolean;
   isAdmin?: boolean;
 }
@@ -61,7 +67,15 @@ export function CredentialsForm({ onSave, onCancel, initialData, isEditing = fal
     resolver: zodResolver(formSchema),
     defaultValues: initialData
       ? {
-          ...initialData,
+          name: initialData.name,
+          region: initialData.region,
+          bucket: initialData.bucket,
+          folder: initialData.folder ?? "",
+          // Stored credentials are never sent to the browser. Leave blank to
+          // keep them; type new values to replace them.
+          accessKeyId: "",
+          secretAccessKey: "",
+          sessionToken: "",
           maxUploadSizeMb: initialData.maxUploadSize
             ? Math.round(initialData.maxUploadSize / (1024 * 1024))
             : undefined,
@@ -161,7 +175,11 @@ export function CredentialsForm({ onSave, onCancel, initialData, isEditing = fal
             <FormItem>
               <FormLabel>AWS Access Key ID <span className="text-muted-foreground">(optional)</span></FormLabel>
               <FormControl>
-                <Input placeholder="AKIA..." {...field} />
+                <Input
+                  placeholder={isEditing && initialData?.hasCredentials ? "Stored. Leave blank to keep" : "AKIA..."}
+                  autoComplete="off"
+                  {...field}
+                />
               </FormControl>
               <FormMessage />
             </FormItem>
@@ -177,7 +195,8 @@ export function CredentialsForm({ onSave, onCancel, initialData, isEditing = fal
                 <div className="relative">
                   <Input
                     type={showSecret ? "text" : "password"}
-                    placeholder="Your secret key"
+                    placeholder={isEditing && initialData?.hasCredentials ? "Stored. Leave blank to keep" : "Your secret key"}
+                    autoComplete="new-password"
                     {...field}
                   />
                   <Button
@@ -206,7 +225,8 @@ export function CredentialsForm({ onSave, onCancel, initialData, isEditing = fal
                 <div className="relative">
                   <Input
                     type={showToken ? "text" : "password"}
-                    placeholder="Your session token"
+                    placeholder={isEditing && initialData?.hasSessionToken ? "Stored. Leave blank to keep" : "Your session token"}
+                    autoComplete="new-password"
                     {...field}
                   />
                   <Button

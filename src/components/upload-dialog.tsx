@@ -124,7 +124,7 @@ export default function UploadDialog({
       ));
 
       try {
-        const result = await uploadObject(bucketConfig, uploadFile.file, uploadFile.key);
+        const result = await uploadObject(bucketConfig.id, uploadFile.file, uploadFile.key);
         
         if (result.success) {
           setUploadFiles(prev => prev.map(uf => 

@@ -1,5 +1,6 @@
 "use client";
 
+import { normalizeRoot } from "@/lib/s3-keys";
 import { _Object } from "@aws-sdk/client-s3";
 import React, { useState, useEffect, useCallback, useMemo } from "react";
 import { Button } from "@/components/ui/button";
@@ -73,10 +74,9 @@ export default function S3Browser({ config, onDisconnect }: S3BrowserProps) {
   const canUpload = canUploadToBucket(config.id) && canUploadRole();
 
   // Ensure root folder ends with /
-  const rootFolder = useMemo(() => {
-    if (!config.folder) return "";
-    return config.folder.endsWith('/') ? config.folder : `${config.folder}/`;
-  }, [config.folder]);
+  // Same normalization as the server, so the prefixes we request always fall
+  // inside the root folder the server enforces.
+  const rootFolder = useMemo(() => normalizeRoot(config.folder), [config.folder]);
 
   const [prefix, setPrefix] = useState(rootFolder);
   const [items, setItems] = useState<S3Item[]>([]);
@@ -110,7 +110,7 @@ export default function S3Browser({ config, onDisconnect }: S3BrowserProps) {
 
     try {
       // Fast first paint: fetch up to 100 items immediately
-      const firstResult = await listObjects(config, currentPrefix, { limit: 100 });
+      const firstResult = await listObjects(config.id, currentPrefix, { limit: 100 });
       const folderItems: S3Item[] = firstResult.folders.map(p => ({ ...p, type: "folder" as const }));
       const fileItems: S3Item[] = firstResult.files.map(c => ({ ...c, type: "file" as const }));
       setItems([...folderItems, ...fileItems]);
@@ -121,7 +121,7 @@ export default function S3Browser({ config, onDisconnect }: S3BrowserProps) {
       if (!firstResult.isComplete) {
         setIsLoadingMore(true);
         try {
-          const restResult = await listObjects(config, currentPrefix, {
+          const restResult = await listObjects(config.id, currentPrefix, {
             continuationToken: firstResult.nextContinuationToken,
           });
           const moreFolders: S3Item[] = restResult.folders.map(p => ({ ...p, type: "folder" as const }));
@@ -197,7 +197,7 @@ export default function S3Browser({ config, onDisconnect }: S3BrowserProps) {
           type: item.type
         }));
 
-      const base64Zip = await getItemsAsZip(config, itemsToDownload);
+      const base64Zip = await getItemsAsZip(config.id, itemsToDownload);
 
       const link = document.createElement('a');
       link.href = `data:application/zip;base64,${base64Zip}`;
