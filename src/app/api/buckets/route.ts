@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { validateSession } from '@/lib/auth';
 import { getAllBuckets, getBucketsByUserId, getBucketsAssignedToUser, createBucket, getBucketCount } from '@/lib/buckets';
 import { clampUploadSize } from '@/lib/upload-limits';
+import { toPublicBucket } from '@/lib/bucket-public';
 import { cookies } from 'next/headers';
 
 // GET /api/buckets - Get all buckets for current user
@@ -40,7 +41,9 @@ export async function GET(request: NextRequest) {
       ];
     }
 
-    return NextResponse.json({ buckets, count: buckets.length });
+    // Never send decrypted AWS credentials to the browser.
+    const publicBuckets = buckets.map(toPublicBucket);
+    return NextResponse.json({ buckets: publicBuckets, count: publicBuckets.length });
   } catch (error) {
     console.error('Get buckets error:', error);
     return NextResponse.json(
@@ -107,9 +110,7 @@ export async function POST(request: NextRequest) {
     }
 
     // Don't return credentials in response (security)
-    const { access_key_id: _, secret_access_key: __, session_token: ___, ...bucketWithoutCreds } = bucket;
-
-    return NextResponse.json({ bucket: bucketWithoutCreds }, { status: 201 });
+    return NextResponse.json({ bucket: toPublicBucket(bucket) }, { status: 201 });
   } catch (error) {
     console.error('Create bucket error:', error);
     return NextResponse.json(
