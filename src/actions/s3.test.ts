@@ -107,6 +107,17 @@ describe('uploadObject', () => {
     expect(mocks.uploadDone).not.toHaveBeenCalled();
   });
 
+  it('returns a safe message, not raw SDK text, when S3 fails', async () => {
+    grant('kyc/');
+    mocks.uploadDone.mockRejectedValueOnce(
+      Object.assign(new Error('connect ECONNREFUSED 10.0.3.7:443'), { code: 'ECONNREFUSED' })
+    );
+    const res = await uploadObject('5', file(), 'kyc/a.pdf');
+    expect(res.success).toBe(false);
+    expect(res.message).toMatch(/Upload to S3 failed/);
+    expect(res.message).not.toMatch(/ECONNREFUSED|10\.0\.3\.7/);
+  });
+
   it('uploads inside the root when authorized', async () => {
     grant('kyc/');
     const res = await uploadObject('5', file(), 'kyc/a.pdf');

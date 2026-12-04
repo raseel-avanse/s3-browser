@@ -238,10 +238,11 @@ export default function S3Browser({ config, onDisconnect }: S3BrowserProps) {
     fetchItems(prefix);
   };
 
-  const handleUploadComplete = () => {
-    // Refresh the items list after upload
+  const handleUploadComplete = ({ allSucceeded }: { allSucceeded: boolean }) => {
+    // Refresh the items list after upload (some files may have succeeded).
     fetchItems(prefix);
-    setUploadDialogOpen(false);
+    // Keep the dialog open on any failure so the user sees why.
+    if (allSucceeded) setUploadDialogOpen(false);
   };
 
   // Logic to display breadcrumbs relative to the root folder

@@ -8,13 +8,18 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { uploadObject } from "@/actions/s3";
 import type { BucketWithPermission } from "@/context/BucketContext";
 import { effectiveMaxUploadSize } from "@/lib/upload-limits";
+import { uploadErrorMessage } from "@/lib/upload-errors";
 
 interface UploadDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   bucketConfig: BucketWithPermission;
   currentPrefix: string;
-  onUploadComplete: () => void;
+  /**
+   * Called after an upload run. `allSucceeded` is false when any file failed;
+   * the parent should then keep the dialog open so the reasons stay visible.
+   */
+  onUploadComplete: (result: { allSucceeded: boolean }) => void;
 }
 
 interface UploadFile {
@@ -114,6 +119,7 @@ export default function UploadDialog({
     if (validFiles.length === 0) return;
 
     setIsUploading(true);
+    let failures = 0;
 
     for (let i = 0; i < validFiles.length; i++) {
       const uploadFile = validFiles[i];
@@ -131,19 +137,27 @@ export default function UploadDialog({
             uf.key === uploadFile.key ? { ...uf, status: 'success' as const, progress: 100 } : uf
           ));
         } else {
+          failures++;
           setUploadFiles(prev => prev.map(uf => 
-            uf.key === uploadFile.key ? { ...uf, status: 'error' as const, error: result.message } : uf
+            uf.key === uploadFile.key ? { ...uf, status: 'error' as const, error: uploadErrorMessage(result) } : uf
           ));
         }
-      } catch (error: any) {
+      } catch (error: unknown) {
+        // The server action itself failed (network, proxy, server error).
+        // Always record a reason so a failed file never shows without one.
+        failures++;
         setUploadFiles(prev => prev.map(uf => 
-          uf.key === uploadFile.key ? { ...uf, status: 'error' as const, error: error.message } : uf
+          uf.key === uploadFile.key ? { ...uf, status: 'error' as const, error: uploadErrorMessage(error) } : uf
         ));
       }
     }
 
     setIsUploading(false);
-    onUploadComplete();
+    const allSucceeded = failures === 0;
+    // Clear the list after a clean run so stale entries don't reappear the
+    // next time the dialog opens. Failed files stay, with their reasons.
+    if (allSucceeded) setUploadFiles([]);
+    onUploadComplete({ allSucceeded });
   };
 
   const clearAll = () => {
@@ -244,8 +258,8 @@ export default function UploadDialog({
                           <div className="h-full w-1/3 rounded bg-primary animate-indeterminate" />
                         </div>
                       )}
-                      {uploadFile.error && (
-                        <p className="text-xs text-destructive mt-1">{uploadFile.error}</p>
+                      {uploadFile.status === 'error' && (
+                        <p className="text-xs text-destructive mt-1">{uploadFile.error || uploadErrorMessage(undefined)}</p>
                       )}
                     </div>
                     <Button
@@ -268,7 +282,16 @@ export default function UploadDialog({
             <Alert variant="destructive">
               <AlertCircle className="h-4 w-4" />
               <AlertDescription>
-                Some files have errors and cannot be uploaded. Please fix the issues or remove the files.
+                <p>Some files could not be uploaded. Remove them, or fix the issue and add them again.</p>
+                <ul className="mt-2 list-disc pl-5 space-y-1">
+                  {uploadFiles
+                    .filter(uf => uf.status === 'error')
+                    .map(uf => (
+                      <li key={uf.key} className="break-words">
+                        <span className="font-medium">{uf.file.name}</span>: {uf.error || uploadErrorMessage(undefined)}
+                      </li>
+                    ))}
+                </ul>
               </AlertDescription>
             </Alert>
           )}
