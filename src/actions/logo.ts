@@ -10,11 +10,19 @@ const MAX_SIZE = 2 * 1024 * 1024; // 2MB
 // Served by the /api/logo route handler (DB-backed).
 const LOGO_PUBLIC_URL = '/api/logo';
 
+/** The signed-in admin, or null. The actor is never taken from the client. */
+async function currentAdmin() {
+  const user = await getCurrentUserOptional();
+  return user?.role === 'admin' ? user : null;
+}
+
 export async function uploadLogo(
-  formData: FormData,
-  actor: string
+  formData: FormData
 ): Promise<{ success: boolean; url?: string; error?: string }> {
   try {
+    const user = await currentAdmin();
+    if (!user) return { success: false, error: 'Not authorized' };
+
     const file = formData.get('logo') as File;
     if (!file || file.size === 0) return { success: false, error: 'No file provided' };
 
@@ -25,12 +33,11 @@ export async function uploadLogo(
 
     const buffer = Buffer.from(await file.arrayBuffer());
 
-    const user = await getCurrentUserOptional();
-    await setLogoRecord(file.type, buffer, user?.id);
+    await setLogoRecord(file.type, buffer, user.id);
 
     await createAuditLog({
-      user_id: user?.id,
-      username: actor,
+      user_id: user.id,
+      username: user.username,
       action: 'settings.logo_upload',
       resource_type: 'settings',
       details: { content_type: file.type, size_kb: parseFloat((file.size / 1024).toFixed(1)) },
@@ -52,18 +59,22 @@ export async function getLogoUrl(): Promise<string | null> {
   }
 }
 
-export async function removeLogo(actor: string): Promise<void> {
+export async function removeLogo(): Promise<{ success: boolean; error?: string }> {
   try {
+    const user = await currentAdmin();
+    if (!user) return { success: false, error: 'Not authorized' };
+
     await deleteLogoRecord();
-    const user = await getCurrentUserOptional();
     await createAuditLog({
-      user_id: user?.id,
-      username: actor,
+      user_id: user.id,
+      username: user.username,
       action: 'settings.logo_remove',
       resource_type: 'settings',
       status: 'success',
     });
+    return { success: true };
   } catch (err) {
     console.error('[Logo] Remove error:', err);
+    return { success: false, error: 'Remove failed' };
   }
 }

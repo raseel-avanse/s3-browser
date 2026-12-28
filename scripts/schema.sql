@@ -8,17 +8,23 @@ CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 CREATE TABLE IF NOT EXISTS users (
   id SERIAL PRIMARY KEY,
   username VARCHAR(50) UNIQUE NOT NULL,
-  password_hash TEXT NOT NULL,
+  password_hash TEXT,              -- empty for directory ('ad') accounts only
   role VARCHAR(20) NOT NULL DEFAULT 'viewer',
   is_active BOOLEAN DEFAULT true,
   must_change_password BOOLEAN DEFAULT false,
   last_password_change TIMESTAMP,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  source VARCHAR(10) NOT NULL DEFAULT 'local',
+  display_name TEXT,
+  email TEXT,
+  CONSTRAINT users_source_check CHECK (source IN ('local', 'ad')),
+  CONSTRAINT users_password_source_check CHECK ((password_hash IS NULL) = (source = 'ad'))
 );
 
 CREATE INDEX idx_users_username ON users(username);
 CREATE INDEX idx_users_role ON users(role);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_ad_username_lower ON users (lower(username)) WHERE source = 'ad';
 
 -- Buckets Table
 CREATE TABLE IF NOT EXISTS buckets (
@@ -72,7 +78,7 @@ CREATE TABLE IF NOT EXISTS bucket_assignments (
   bucket_id INTEGER NOT NULL REFERENCES buckets(id) ON DELETE CASCADE,
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   permission VARCHAR(20) NOT NULL DEFAULT 'read',
-  assigned_by INTEGER REFERENCES users(id),
+  assigned_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   UNIQUE(bucket_id, user_id)
 );
@@ -105,7 +111,7 @@ CREATE TABLE IF NOT EXISTS app_settings (
   id SERIAL PRIMARY KEY,
   key VARCHAR(100) UNIQUE NOT NULL,
   value JSONB,
-  updated_by INTEGER REFERENCES users(id),
+  updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 

@@ -8,6 +8,7 @@ import { Label } from '@/components/ui/label';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Shield, Eye, EyeOff, CheckCircle2, XCircle } from 'lucide-react';
+import { hasLocalPassword } from '@/lib/user-actions';
 
 export default function ChangePasswordPage() {
   const router = useRouter();
@@ -54,6 +55,10 @@ export default function ChangePasswordPage() {
       });
       if (response.ok) {
         const data = await response.json();
+        if (!hasLocalPassword(data.user?.source)) {
+          router.replace('/');
+          return;
+        }
         setUser(data.user);
       } else {
         router.push('/login');

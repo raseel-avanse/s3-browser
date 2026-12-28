@@ -5,6 +5,10 @@
 import bcrypt from 'bcrypt';
 import { query, transaction } from './db';
 import { createAuditLog } from './audit';
+import { createAdAccount, findAdAccount, localNameExists, refreshAdDetails } from './ad-accounts';
+import { getDirectoryConfig } from './directory-settings';
+import { verifyPassword } from './directory-gateway';
+import { signInThrottle } from './signin-throttle';
 
 const SALT_ROUNDS = 10;
 const SESSION_DURATION_MS = 24 * 60 * 60 * 1000; // 24 hours
@@ -12,6 +16,9 @@ const SESSION_DURATION_MS = 24 * 60 * 60 * 1000; // 24 hours
 export interface User {
   id: number;
   username: string;
+  source: 'local' | 'ad';
+  display_name: string | null;
+  email: string | null;
   role: 'viewer' | 'uploader' | 'bucket-creator' | 'admin';
   is_active: boolean;
   must_change_password: boolean;
@@ -22,7 +29,15 @@ export interface User {
 
 // Internal type that includes password_hash for authentication
 interface UserWithPassword extends User {
-  password_hash: string;
+  password_hash: string | null; // null for directory ('ad') accounts
+}
+
+export interface ValidateSessionOptions {
+  /**
+   * Accept a session whose password change is still pending. Only the session
+   * check, change password and sign out may set this.
+   */
+  allowPendingPasswordChange?: boolean;
 }
 
 export interface Session {
@@ -34,71 +49,201 @@ export interface Session {
 }
 
 /**
- * Authenticate user with username and password
+ * Outcome of a sign-in. Every reason for `invalid` looks the same to the caller;
+ * the audit log records which one it was.
+ */
+export type SignInResult =
+  | { status: 'success'; user: User; session: Session }
+  | { status: 'invalid' }
+  | { status: 'throttled' }
+  | { status: 'unavailable' };
+
+type FailureReason =
+  | 'invalid_password'
+  | 'user_not_found'
+  | 'deactivated'
+  | 'directory_disabled'
+  | 'throttled'
+  | 'unavailable';
+
+/** One sign-in attempt, as far as the audit log needs it. */
+interface Attempted {
+  username: string;
+  source: User['source'];
+  userId?: number;
+  ipAddress?: string;
+  userAgent?: string;
+}
+
+/** Names and addresses are cut to their column sizes, so no entry is ever lost. */
+function auditFields(attempt: Attempted) {
+  return {
+    user_id: attempt.userId,
+    username: attempt.username.replace(/\0/g, '').slice(0, 50),
+    resource_type: 'auth',
+    ip_address: attempt.ipAddress?.slice(0, 45),
+    user_agent: attempt.userAgent,
+  };
+}
+
+/** An audit failure is logged and never changes the result. */
+async function audit(entry: Parameters<typeof createAuditLog>[0]): Promise<void> {
+  try {
+    await createAuditLog(entry);
+  } catch (error) {
+    console.error('Sign-in audit error:', error);
+  }
+}
+
+async function refuse(
+  attempt: Attempted,
+  reason: FailureReason,
+  status: 'invalid' | 'throttled' | 'unavailable' = 'invalid'
+): Promise<SignInResult> {
+  await audit({
+    ...auditFields(attempt),
+    action: 'login.failed',
+    details: { reason, source: attempt.source },
+    status: 'failure',
+  });
+  return { status };
+}
+
+/** Create the session for a checked account; refused if it has been deactivated meanwhile. */
+async function startSession(attempt: Attempted, user: User): Promise<SignInResult> {
+  const signedIn = { ...attempt, username: user.username, userId: user.id };
+  const session = await createSession(user.id);
+  if (!session) return refuse(signedIn, 'deactivated');
+
+  await audit({
+    ...auditFields(signedIn),
+    action: 'login.success',
+    details: { session_id: session.id, source: signedIn.source },
+    status: 'success',
+  });
+  return { status: 'success', user, session };
+}
+
+async function signInLocal(
+  attempt: Attempted,
+  account: UserWithPassword,
+  password: string
+): Promise<SignInResult> {
+  const known = { ...attempt, username: account.username, userId: account.id };
+  if (!account.is_active) return refuse(known, 'deactivated');
+
+  const passwordValid = account.password_hash
+    ? await bcrypt.compare(password, account.password_hash)
+    : false;
+  if (!passwordValid) return refuse(known, 'invalid_password');
+
+  const { password_hash: _passwordHash, ...user } = account;
+  return startSession(known, user);
+}
+
+/**
+ * Whether a typed name may go to the directory. Refused: surrounding space, the
+ * characters AD forbids in a name, more than 50 characters, and anything but
+ * printable ASCII, so spelling variants cannot make second accounts.
+ */
+function maySendToDirectory(username: string): boolean {
+  return (
+    username.length <= 50 &&
+    username === username.trim() &&
+    /^[\x20-\x7e]+$/.test(username) &&
+    !/["/\\[\]:;|=,+*?<>@]/.test(username)
+  );
+}
+
+/** Check a name that is not a local account's against the directory. */
+async function signInDirectory(attempt: Attempted, password: string): Promise<SignInResult> {
+  const { username } = attempt;
+  // No stored name is longer or has a NUL, and PostgreSQL refuses a NUL.
+  if (username.includes('\0')) return refuse(attempt, 'user_not_found');
+
+  const existing = await findAdAccount(username);
+  if (existing) {
+    const known = { ...attempt, username: existing.username, userId: existing.id };
+    if (!existing.is_active) return refuse(known, 'deactivated');
+  } else if (await localNameExists(username)) {
+    return refuse({ ...attempt, source: 'local' }, 'user_not_found');
+  }
+
+  const wrongPassword: FailureReason = existing ? 'invalid_password' : 'user_not_found';
+  if (!password || !maySendToDirectory(username)) return refuse(attempt, wrongPassword);
+
+  // A read failure is raised: it must never look like "disabled".
+  const config = await getDirectoryConfig();
+  if (!config.enabled) return refuse(attempt, 'directory_disabled');
+
+  const limit = signInThrottle.reserve(username);
+  if (!limit) return refuse(attempt, 'throttled', 'throttled');
+
+  let checked: Awaited<ReturnType<typeof verifyPassword>>;
+  try {
+    checked = await verifyPassword(config, username, password);
+    if (checked.status === 'rejected') limit.rejected();
+    if (checked.status === 'accepted') limit.accepted();
+  } finally {
+    limit.release();
+  }
+
+  if (checked.status === 'rejected') return refuse(attempt, wrongPassword);
+  if (checked.status !== 'accepted') return refuse(attempt, 'unavailable', 'unavailable');
+
+  let account = existing;
+  let created = false;
+  if (!account) {
+    ({ account, created } = await createAdAccount(username, checked.details));
+    // The name was taken by a local account while the password was being checked.
+    if (!account) return refuse(attempt, 'user_not_found');
+  }
+
+  if (created) {
+    await audit({
+      ...auditFields({ ...attempt, username: account.username, userId: account.id }),
+      action: 'user.auto_create',
+      resource_type: 'user',
+      resource_id: account.id.toString(),
+      details: { target_username: account.username, target_role: account.role, source: 'ad' },
+      status: 'success',
+    });
+  } else if (account.is_active) {
+    try {
+      account = await refreshAdDetails(account, checked.details);
+    } catch (error) {
+      console.error('Directory detail update error:', error);
+    }
+  }
+
+  return startSession(attempt, account);
+}
+
+/**
+ * Authenticate user with username and password. A local account is matched
+ * exactly and checked only against its local password; any other name is checked
+ * only against the directory.
  */
 export async function authenticate(
   username: string,
   password: string,
   ipAddress?: string,
   userAgent?: string
-): Promise<{ user: User; session: Session } | null> {
+): Promise<SignInResult> {
   try {
-    // Find user by username
-    const userResult = await query<UserWithPassword>(
-      'SELECT * FROM users WHERE username = $1 AND is_active = true',
-      [username]
-    );
+    const attempt: Attempted = { username, source: 'ad', ipAddress, userAgent };
 
-    if (userResult.rows.length === 0) {
-      // Log failed attempt
-      await createAuditLog({
-        username,
-        action: 'login.failed',
-        resource_type: 'auth',
-        details: { reason: 'user_not_found' },
-        ip_address: ipAddress,
-        user_agent: userAgent,
-        status: 'failure',
-      });
-      return null;
+    if (!username.includes('\0')) {
+      const local = await query<UserWithPassword>(
+        "SELECT * FROM users WHERE username = $1 AND source = 'local'",
+        [username]
+      );
+      if (local.rows[0]) {
+        return await signInLocal({ ...attempt, source: 'local' }, local.rows[0], password);
+      }
     }
 
-    const user = userResult.rows[0];
-
-    // Verify password
-    const passwordValid = await bcrypt.compare(password, user.password_hash);
-
-    if (!passwordValid) {
-      // Log failed attempt
-      await createAuditLog({
-        user_id: user.id,
-        username: user.username,
-        action: 'login.failed',
-        resource_type: 'auth',
-        details: { reason: 'invalid_password' },
-        ip_address: ipAddress,
-        user_agent: userAgent,
-        status: 'failure',
-      });
-      return null;
-    }
-
-    // Create session
-    const session = await createSession(user.id);
-
-    // Log successful login
-    await createAuditLog({
-      user_id: user.id,
-      username: user.username,
-      action: 'login.success',
-      resource_type: 'auth',
-      details: { session_id: session.id },
-      ip_address: ipAddress,
-      user_agent: userAgent,
-      status: 'success',
-    });
-
-    return { user, session };
+    return await signInDirectory(attempt, password);
   } catch (error) {
     console.error('Authentication error:', error);
     throw error;
@@ -106,40 +251,52 @@ export async function authenticate(
 }
 
 /**
- * Create a new session for a user
+ * Create a new session for a user. One statement reads and locks the account
+ * row, so null means the account is not active (or gone) and has no session.
  */
-export async function createSession(userId: number): Promise<Session> {
+export async function createSession(userId: number): Promise<Session | null> {
   const sessionToken = generateSessionToken();
   const expiresAt = new Date(Date.now() + SESSION_DURATION_MS);
 
   const result = await query<Session>(
     `INSERT INTO sessions (user_id, session_token, expires_at)
-     VALUES ($1, $2, $3)
+     SELECT id, $2::varchar, $3::timestamp FROM users WHERE id = $1 AND is_active = true
+     FOR SHARE
      RETURNING *`,
     [userId, sessionToken, expiresAt]
   );
 
-  return result.rows[0];
+  return result.rows[0] ?? null;
 }
 
 /**
- * Validate session token and return user
+ * Validate session token and return user. A user who still has to change their
+ * password counts as not signed in unless the caller opts in.
  */
-export async function validateSession(sessionToken: string): Promise<User | null> {
+export async function validateSession(
+  sessionToken: string,
+  options?: ValidateSessionOptions
+): Promise<User | null> {
   try {
-    const result = await query<User & Session>(
-      `SELECT u.*, s.expires_at
+    const result = await query<User>(
+      `SELECT u.id, u.username, u.source, u.display_name, u.email, u.role, u.is_active,
+              u.must_change_password, u.last_password_change, u.created_at, u.updated_at
        FROM users u
        JOIN sessions s ON s.user_id = u.id
        WHERE s.session_token = $1 AND s.expires_at > NOW() AND u.is_active = true`,
       [sessionToken]
     );
 
-    if (result.rows.length === 0) {
+    const user = result.rows[0];
+    if (!user) {
       return null;
     }
 
-    return result.rows[0];
+    if (user.must_change_password && !options?.allowPendingPasswordChange) {
+      return null;
+    }
+
+    return user;
   } catch (error) {
     console.error('Session validation error:', error);
     return null;
@@ -156,7 +313,7 @@ export async function destroySession(
 ): Promise<void> {
   try {
     // Get user before deleting session
-    const user = await validateSession(sessionToken);
+    const user = await validateSession(sessionToken, { allowPendingPasswordChange: true });
 
     await query('DELETE FROM sessions WHERE session_token = $1', [sessionToken]);
 
@@ -208,6 +365,10 @@ export async function changePassword(
       }
 
       const user = userResult.rows[0];
+
+      if (user.source === 'ad' || !user.password_hash) {
+        return { success: false, error: 'Your password is managed by your company directory' };
+      }
 
       // Verify old password (unless it's first login)
       if (!user.must_change_password) {
@@ -275,13 +436,17 @@ export async function forcePasswordChange(
   adminUsername: string
 ): Promise<boolean> {
   try {
-    await query(
-      'UPDATE users SET must_change_password = true WHERE id = $1',
+    // Directory accounts have no local password, so none can be forced.
+    const updated = await query<{ username: string }>(
+      `UPDATE users SET must_change_password = true
+       WHERE id = $1 AND source = 'local'
+       RETURNING username`,
       [userId]
     );
-
-    const userResult = await query<User>('SELECT username FROM users WHERE id = $1', [userId]);
-    const targetUsername = userResult.rows[0]?.username;
+    if (updated.rows.length === 0) {
+      return false;
+    }
+    const targetUsername = updated.rows[0].username;
 
     await createAuditLog({
       user_id: adminId,

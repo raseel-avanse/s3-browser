@@ -10,6 +10,7 @@ import { Label } from '@/components/ui/label';
 import { useToast } from '@/hooks/use-toast';
 import { Eye, EyeOff, User as UserIcon } from 'lucide-react';
 import { AppSidebar } from '@/components/app-sidebar';
+import { hasLocalPassword } from '@/lib/user-actions';
 
 export default function ProfilePage() {
   const { user, isLoading, logout } = useAuth();
@@ -118,6 +119,14 @@ export default function ProfilePage() {
           </Card>
 
           {/* Change Password Card */}
+          {!hasLocalPassword(user.source) ? (
+          <Card data-testid="directory-password-notice">
+            <CardHeader>
+              <CardTitle>Password</CardTitle>
+              <CardDescription>Your password is managed by your company directory.</CardDescription>
+            </CardHeader>
+          </Card>
+          ) : (
           <Card>
             <CardHeader>
               <CardTitle>Change Password</CardTitle>
@@ -208,6 +217,7 @@ export default function ProfilePage() {
               </form>
             </CardContent>
           </Card>
+          )}
 
           {/* Danger Zone */}
           <Card className="border-destructive">

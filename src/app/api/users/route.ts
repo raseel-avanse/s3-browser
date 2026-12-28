@@ -1,30 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { validateSession } from '@/lib/auth';
+import { requireAdminApi } from '@/lib/admin-guard';
 import { getAllUsers, createUser, getUserCountByRole } from '@/lib/users';
-import { cookies } from 'next/headers';
 
 // GET /api/users - Get all users (admin only)
 export async function GET(request: NextRequest) {
   try {
-    const cookieStore = await cookies();
-    const sessionToken = cookieStore.get('session_token')?.value;
-
-    if (!sessionToken) {
-      return NextResponse.json({ error: 'Not authenticated' }, { status: 401 });
-    }
-
-    const user = await validateSession(sessionToken);
-    if (!user) {
-      return NextResponse.json({ error: 'Invalid session' }, { status: 401 });
-    }
-
-    // Only admin can list all users
-    if (user.role !== 'admin') {
-      return NextResponse.json(
-        { error: 'Forbidden - Admin access required' },
-        { status: 403 }
-      );
-    }
+    const auth = await requireAdminApi();
+    if (!auth.ok) return auth.response;
 
     const users = await getAllUsers();
     const counts = await getUserCountByRole();
@@ -45,25 +27,8 @@ export async function GET(request: NextRequest) {
 // POST /api/users - Create a new user (admin only)
 export async function POST(request: NextRequest) {
   try {
-    const cookieStore = await cookies();
-    const sessionToken = cookieStore.get('session_token')?.value;
-
-    if (!sessionToken) {
-      return NextResponse.json({ error: 'Not authenticated' }, { status: 401 });
-    }
-
-    const user = await validateSession(sessionToken);
-    if (!user) {
-      return NextResponse.json({ error: 'Invalid session' }, { status: 401 });
-    }
-
-    // Only admin can create users
-    if (user.role !== 'admin') {
-      return NextResponse.json(
-        { error: 'Forbidden - Admin access required' },
-        { status: 403 }
-      );
-    }
+    const auth = await requireAdminApi();
+    if (!auth.ok) return auth.response;
 
     const body = await request.json();
     const { username, password, role } = body;
@@ -75,6 +40,10 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    if (typeof username !== 'string' || typeof password !== 'string') {
+      return NextResponse.json({ error: 'Username and password must be text' }, { status: 400 });
+    }
+
     // Validate role
     const validRoles = ['viewer', 'uploader', 'bucket-creator', 'admin'];
     if (!validRoles.includes(role)) {
@@ -84,22 +53,19 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const newUser = await createUser({
+    const result = await createUser({
       username,
       password,
       role,
-      createdBy: user.id,
-      createdByUsername: user.username,
+      createdBy: auth.user.id,
+      createdByUsername: auth.user.username,
     });
 
-    if (!newUser) {
-      return NextResponse.json(
-        { error: 'Failed to create user. Username may already exist.' },
-        { status: 400 }
-      );
+    if (!result.ok) {
+      return NextResponse.json({ error: result.error }, { status: result.status });
     }
 
-    return NextResponse.json({ user: newUser }, { status: 201 });
+    return NextResponse.json({ user: result.user }, { status: 201 });
   } catch (error) {
     console.error('Create user error:', error);
     return NextResponse.json(
