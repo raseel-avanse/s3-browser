@@ -7,6 +7,7 @@ import JSZip from "jszip";
 import { createAuditLog } from "@/lib/audit";
 import { resolveBucketAccess, NotAuthorizedError } from "@/lib/s3-authz";
 import { assertReadableWithinRoot, assertWithinRoot, UnsafeKeyError } from "@/lib/s3-keys";
+import { s3UploadErrorMessage } from "@/lib/upload-errors";
 import { effectiveMaxUploadSize } from "@/lib/upload-limits";
 import { scanBuffer } from "@/lib/malware-scan";
 import { markObjectUnscanned, clearUnscannedFlag, getUnscannedKeys, markObjectClean, clearCleanFlag, getCleanKeys } from "@/lib/scan-status";
@@ -417,9 +418,11 @@ export async function uploadObject(
         if (!(error instanceof NotAuthorizedError) && !(error instanceof UnsafeKeyError)) {
             console.error("Upload error:", error);
         }
+        // Raw SDK errors can expose hostnames, ports or key ids, so map them
+        // to a safe, always non-empty message. Details stay in the server log.
         return {
             success: false,
-            message: safeMessage(error, error?.message || "Failed to upload file."),
+            message: safeMessage(error, s3UploadErrorMessage(error)),
         };
     }
 }
