@@ -188,6 +188,14 @@ describe('certificate settings', () => {
     });
   });
 
+  it('turns verification off only when trusting all certificates', async () => {
+    await verifyPassword({ ...config, trustAllCertificates: true }, 'jsmith', PASSWORD);
+    expect(ldap.options[0].tlsOptions.rejectUnauthorized).toBe(false);
+
+    await verifyPassword({ ...startTlsConfig, trustAllCertificates: true }, 'jsmith', PASSWORD);
+    expect(ldap.startTLS.mock.calls[0][0].rejectUnauthorized).toBe(false);
+  });
+
   it('gives StartTLS the same checks, and no TLS options to the plain client', async () => {
     await verifyPassword({ ...startTlsConfig, url: 'ldap://192.0.2.10' }, 'jsmith', PASSWORD);
     // TLS options on the client would make ldapts treat ldap:// as already secure.

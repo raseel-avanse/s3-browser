@@ -27,6 +27,7 @@ const config: DirectoryConfig = {
   searchBase: 'DC=example,DC=com',
   timeoutMs: 5000,
   caCertificate: '',
+  trustAllCertificates: false,
 };
 
 const audited = () => mocks.audit.mock.calls.map(([entry]) => entry);
@@ -79,7 +80,7 @@ describe('directory settings actions', () => {
         username: 'boss',
         action: 'settings.directory_update',
         resource_type: 'settings',
-        details: { enabled: true, url: config.url, mode: 'ldaps', result: 'saved' },
+        details: { enabled: true, url: config.url, mode: 'ldaps', trustAllCertificates: false, result: 'saved' },
         status: 'success',
       },
     ]);

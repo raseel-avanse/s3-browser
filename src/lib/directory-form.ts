@@ -15,6 +15,7 @@ export interface DirectoryFormValues {
   searchBase: string;
   timeoutMs: string;
   caCertificate: string;
+  trustAllCertificates: boolean;
   username: string;
   password: string;
 }
@@ -33,6 +34,7 @@ const FIELDS: (keyof DirectoryFormValues)[] = [
   'searchBase',
   'timeoutMs',
   'caCertificate',
+  'trustAllCertificates',
   'username',
   'password',
 ];
@@ -43,6 +45,7 @@ export function toFormValues(config: DirectoryConfig): DirectoryFormValues {
     ...config,
     timeoutMs: String(config.timeoutMs),
     caCertificate: config.caCertificate ?? '',
+    trustAllCertificates: config.trustAllCertificates ?? false,
     username: '',
     password: '',
   };

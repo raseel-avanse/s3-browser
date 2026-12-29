@@ -56,10 +56,10 @@ interface Connection {
   expired: boolean;
 }
 
-/** TLS settings for the URL's host. Verification is always on. */
-function tlsOptions(host: string, caCertificate: string | undefined): tls.ConnectionOptions {
+/** TLS settings for the URL's host. Only `trustAllCertificates` turns verification off. */
+function tlsOptions(host: string, { caCertificate, trustAllCertificates }: DirectoryConfig): tls.ConnectionOptions {
   return {
-    rejectUnauthorized: true,
+    rejectUnauthorized: trustAllCertificates !== true,
     // Server name indication takes a host name, never an IP address.
     ...(net.isIP(host) ? {} : { servername: host }),
     // StartTLS upgrades an open socket, so Node has no host name of its own to check.
@@ -135,13 +135,13 @@ async function runCheck(
     timeout: config.timeoutMs,
     connectTimeout: config.timeoutMs,
     // Giving TLS options to an ldap:// client would make ldapts skip StartTLS.
-    ...(config.securityMode === 'ldaps' ? { tlsOptions: tlsOptions(host, config.caCertificate) } : {}),
+    ...(config.securityMode === 'ldaps' ? { tlsOptions: tlsOptions(host, config) } : {}),
     ...socketFactories(connection.sockets),
   });
   connection.client = client;
 
   if (config.securityMode === 'starttls') {
-    await client.startTLS(tlsOptions(host, config.caCertificate));
+    await client.startTLS(tlsOptions(host, config));
     // Never bind unless the upgraded connection is still the current one.
     if (!client.isConnected) throw new Error('The directory connection was lost');
   }

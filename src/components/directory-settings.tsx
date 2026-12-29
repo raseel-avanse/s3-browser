@@ -46,6 +46,7 @@ export function DirectorySettings() {
   const {
     register,
     control,
+    watch,
     handleSubmit,
     reset,
     getValues,
@@ -154,7 +155,7 @@ export function DirectorySettings() {
       <CardHeader>
         <CardTitle className="flex items-center gap-2"><Network className="h-5 w-5" /> Active Directory (LDAP)</CardTitle>
         <CardDescription>
-          Connect to your company directory over LDAPS or StartTLS. The server certificate is always verified.
+          Connect to your company directory over LDAPS or StartTLS.
         </CardDescription>
       </CardHeader>
       <CardContent>
@@ -246,6 +247,30 @@ export function DirectorySettings() {
                 {...register('caCertificate')}
               />
               <FieldError name="caCertificate" message={errors.caCertificate?.message} />
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex items-center gap-3">
+                <Controller
+                  control={control}
+                  name="trustAllCertificates"
+                  render={({ field }) => (
+                    <Switch
+                      id="directory-trustAllCertificates"
+                      data-testid="directory-trustAllCertificates"
+                      checked={field.value}
+                      onCheckedChange={field.onChange}
+                    />
+                  )}
+                />
+                <Label htmlFor="directory-trustAllCertificates">Trust all certificates</Label>
+              </div>
+              {watch('trustAllCertificates') && (
+                <p className="flex items-center gap-2 text-sm text-amber-700" data-testid="directory-trust-all-warning">
+                  <AlertTriangle className="h-4 w-4 shrink-0" /> The server is not verified, so sign-in passwords can be
+                  intercepted. Use for testing only.
+                </p>
+              )}
             </div>
 
             <div className="space-y-3 rounded-xl border p-4">

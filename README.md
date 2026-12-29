@@ -234,7 +234,7 @@ Once the card is switched on, staff sign in with their short name (`jsmith`) and
 
 ### OpenLDAP check
 
-An opt-in check of LDAPS and StartTLS against a throwaway OpenLDAP container: good and wrong password, untrusted certificate and wrong host name. Run it before a release (it is not needed before merging). It needs Docker and `openssl`, and does not cover behaviour specific to Active Directory.
+An opt-in check of LDAPS and StartTLS against a throwaway OpenLDAP container: good and wrong password, untrusted certificate (refused, and accepted with **Trust all certificates**) and wrong host name. Run it before a release (it is not needed before merging). It needs Docker and `openssl`, and does not cover behaviour specific to Active Directory.
 
 ```bash
 # 1. A certificate that names only "localhost"
@@ -263,7 +263,7 @@ cn: jsmith@check
 userPassword: check-password
 LDIF
 
-# 4. The check: all 8 tests must pass (none skipped)
+# 4. The check: all 10 tests must pass (none skipped)
 LDAP_CHECK=1 LDAP_CHECK_CA="$LDAP_CHECK_DIR/ca.crt" npx vitest run src/lib/directory-gateway.live.test.ts
 
 # 5. Clean up

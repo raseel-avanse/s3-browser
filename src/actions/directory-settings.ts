@@ -52,6 +52,7 @@ function auditedSettings(input: unknown) {
     // Never keep a user name or password written into the URL.
     url: url.replace(/\/\/[^/]*@/, '//'),
     mode: typeof raw.securityMode === 'string' ? raw.securityMode : '',
+    trustAllCertificates: raw.trustAllCertificates === true,
   };
 }
 

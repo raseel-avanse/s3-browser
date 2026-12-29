@@ -16,6 +16,8 @@ export interface DirectoryConfig {
   searchBase: string;
   timeoutMs: number;
   caCertificate?: string;
+  /** Accept any server certificate. Off by default. */
+  trustAllCertificates?: boolean;
 }
 
 export type FieldErrors = Partial<Record<keyof DirectoryConfig | 'username' | 'password', string>>;
@@ -33,6 +35,7 @@ export const DEFAULT_DIRECTORY_CONFIG: DirectoryConfig = {
   searchBase: '',
   timeoutMs: 5000,
   caCertificate: '',
+  trustAllCertificates: false,
 };
 
 export const SCHEME_ERROR = 'Use ldaps:// for LDAPS or ldap:// for StartTLS';
@@ -59,6 +62,7 @@ const configSchema = z.object({
     .min(1000, TIMEOUT_ERROR)
     .max(30000, TIMEOUT_ERROR),
   caCertificate: text,
+  trustAllCertificates: z.boolean().default(false),
 });
 
 function urlError(url: string, securityMode: DirectoryConfig['securityMode']): string | null {
