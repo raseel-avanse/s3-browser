@@ -1,12 +1,15 @@
 "use client";
 
 import React, { createContext, useState, useContext, useEffect } from 'react';
-import { useRouter } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import type { UserRole } from './UserContext';
+import { pendingPasswordRedirect, type AccountSource } from '@/lib/user-actions';
 
 export interface User {
   username: string;
   role: UserRole;
+  source: AccountSource;
+  must_change_password: boolean;
 }
 
 interface AuthContextType {
@@ -28,6 +31,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [isLoading, setIsLoading] = useState(true);
   const [user, setUser] = useState<User | null>(null);
   const router = useRouter();
+  const pathname = usePathname();
+
+  // The server refuses a pending password change everywhere; this only sends the
+  // person to the page where they can fix it.
+  useEffect(() => {
+    const target = pendingPasswordRedirect(user, pathname);
+    if (target) router.replace(target);
+  }, [user, pathname, router]);
 
   useEffect(() => {
     let mounted = true;
@@ -46,7 +57,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           if (response.ok) {
             const data = await response.json();
             if (data.user) {
-              setUser({ username: data.user.username, role: data.user.role as UserRole });
+              setUser({
+                username: data.user.username,
+                role: data.user.role as UserRole,
+                source: data.user.source as AccountSource,
+                must_change_password: !!data.user.must_change_password,
+              });
               setIsAuthenticated(true);
             }
           }

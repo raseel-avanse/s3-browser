@@ -5,11 +5,9 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Upload, Trash2, ImageIcon } from 'lucide-react';
 import { uploadLogo, getLogoUrl, removeLogo } from '@/actions/logo';
-import { useAuth } from '@/context/AuthContext';
 import { useToast } from '@/hooks/use-toast';
 
 export function LogoUpload() {
-  const { user } = useAuth();
   const { toast } = useToast();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [logoUrl, setLogoUrl] = useState<string | null>(null);
@@ -27,7 +25,7 @@ export function LogoUpload() {
     const formData = new FormData();
     formData.append('logo', file);
 
-    const result = await uploadLogo(formData, user?.username ?? 'admin');
+    const result = await uploadLogo(formData);
     if (result.success && result.url) {
       setLogoUrl(result.url + '?t=' + Date.now()); // bust cache
       toast({ title: 'Logo uploaded', description: 'Logo will appear on all pages.', duration: 2000 });
@@ -39,7 +37,11 @@ export function LogoUpload() {
   };
 
   const handleRemove = async () => {
-    await removeLogo(user?.username ?? 'admin');
+    const result = await removeLogo();
+    if (!result.success) {
+      toast({ variant: 'destructive', title: 'Remove failed', description: result.error });
+      return;
+    }
     setLogoUrl(null);
     toast({ title: 'Logo removed', duration: 1500 });
   };

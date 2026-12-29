@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { validateSession, validatePasswordStrength } from '@/lib/auth';
+import { requireAdminApi } from '@/lib/admin-guard';
+import { validatePasswordStrength } from '@/lib/auth';
 import { resetUserPassword } from '@/lib/users';
-import { cookies } from 'next/headers';
 
 // POST /api/users/:id/reset-password - Admin resets a user's password
 export async function POST(
@@ -9,24 +9,8 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const cookieStore = await cookies();
-    const sessionToken = cookieStore.get('session_token')?.value;
-
-    if (!sessionToken) {
-      return NextResponse.json({ error: 'Not authenticated' }, { status: 401 });
-    }
-
-    const admin = await validateSession(sessionToken);
-    if (!admin) {
-      return NextResponse.json({ error: 'Invalid session' }, { status: 401 });
-    }
-
-    if (admin.role !== 'admin') {
-      return NextResponse.json(
-        { error: 'Forbidden - Admin access required' },
-        { status: 403 }
-      );
-    }
+    const auth = await requireAdminApi();
+    if (!auth.ok) return auth.response;
 
     const { id } = await params;
     const userId = parseInt(id, 10);
@@ -50,10 +34,10 @@ export async function POST(
       );
     }
 
-    const success = await resetUserPassword(userId, password, admin.id, admin.username);
+    const result = await resetUserPassword(userId, password, auth.user);
 
-    if (!success) {
-      return NextResponse.json({ error: 'Failed to reset password. User may not exist.' }, { status: 400 });
+    if (!result.ok) {
+      return NextResponse.json({ error: result.error }, { status: result.status });
     }
 
     return NextResponse.json({ success: true });

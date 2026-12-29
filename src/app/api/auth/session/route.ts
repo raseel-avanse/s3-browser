@@ -11,7 +11,8 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ user: null }, { status: 401 });
     }
 
-    const user = await validateSession(sessionToken);
+    // A pending password change may still read its own session.
+    const user = await validateSession(sessionToken, { allowPendingPasswordChange: true });
 
     if (!user) {
       // Invalid or expired session
@@ -24,6 +25,7 @@ export async function GET(request: NextRequest) {
         id: user.id,
         username: user.username,
         role: user.role,
+        source: user.source,
         must_change_password: user.must_change_password,
       },
     });
