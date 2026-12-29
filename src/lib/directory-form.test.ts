@@ -16,7 +16,7 @@ describe('directory form', () => {
   it('starts the test fields empty and never sends them with the settings', () => {
     const values = toFormValues(config);
     expect(values).toMatchObject({ timeoutMs: '5000', caCertificate: '', username: '', password: '' });
-    expect(toConfig({ ...values, username: 'jsmith', password: 'secret' })).toEqual({ ...config, caCertificate: '' });
+    expect(toConfig({ ...values, username: 'jsmith', password: 'secret' })).toEqual({ ...config, caCertificate: '', trustAllCertificates: false });
   });
 
   it.each(['', '  ', 'soon'])('leaves the timeout %j for the server to refuse', (timeoutMs) => {

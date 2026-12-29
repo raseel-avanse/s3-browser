@@ -44,6 +44,11 @@ describe.skipIf(!enabled).each(modes)('OpenLDAP over $securityMode', ({ security
     await expect(verifyPassword(config(), SHORT_NAME, 'not-the-password')).resolves.toEqual({ status: 'rejected' });
   });
 
+  it('accepts an untrusted certificate when trusting all', async () => {
+    const trusting = { ...config(), caCertificate: '', trustAllCertificates: true };
+    await expect(verifyPassword(trusting, SHORT_NAME, PASSWORD)).resolves.toMatchObject({ status: 'accepted' });
+  });
+
   it('refuses a certificate that is not trusted', async () => {
     await expect(verifyPassword({ ...config(), caCertificate: '' }, SHORT_NAME, PASSWORD)).resolves.toEqual({
       status: 'untrusted_certificate',

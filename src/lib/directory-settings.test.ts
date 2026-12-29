@@ -26,6 +26,7 @@ const valid: DirectoryConfig = {
   searchBase: 'DC=example,DC=com',
   timeoutMs: 5000,
   caCertificate: '',
+  trustAllCertificates: false,
 };
 
 function errorsFor(input: unknown) {
