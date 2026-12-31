@@ -272,35 +272,32 @@ docker stop s3nav-ldap
 
 ## Upgrading an existing installation (account source)
 
-This release needs Node.js 20 or later (check with `node -v` first) and changes the database. `./app.sh migrate` / `npm run db:migrate` do **not** upgrade an existing database, and `./app.sh restart` neither rebuilds nor upgrades. Follow these steps in order, from the application folder:
+This release needs Node.js 20 or later (check with `node -v` first) and changes the database. `./app.sh migrate` backs up the database (when it runs in the `s3-browser-postgres` container) and upgrades it; it is safe to run on every deployment. `./app.sh restart` neither rebuilds nor upgrades. Follow these steps in order, from the application folder:
 
 ```bash
 # 1. Record the commit that is deployed now (needed to go back)
 git rev-parse HEAD
 
-# 2. Back up the database (writes backup_<date>_<time>.sql here; keep it)
-./db.sh backup
-
-# 3. Stop the app (the database stays up)
+# 2. Stop the app (the database stays up)
 pm2 stop s3-browser
 
-# 4. Get the new code
+# 3. Get the new code
 git pull
 npm install
 
-# 5. Upgrade the database (safe to run again)
-npm run db:migrate:accounts
+# 4. Back up and upgrade the database (keep the backup_<date>_<time>.sql it writes)
+./app.sh migrate
 
-# 6. Build, then start
+# 5. Build, then start
 ./app.sh build
 ./app.sh restart
 ```
 
-7. **Check:** sign in as an admin and open the Users page; existing accounts show source `Local`. If everyone appears signed out or sign-in fails with an internal error, step 5 was missed.
+6. **Check:** sign in as an admin and open the Users page; existing accounts show source `Local`. If everyone appears signed out or sign-in fails with an internal error, step 4 was missed.
 
-**If the upgrade (step 5) fails,** nothing in the database was changed. Go back to the recorded commit and start it (see below); no restore is needed.
+**If the upgrade (step 4) fails,** nothing in the database was changed. Go back to the recorded commit and start it (see below); no restore is needed.
 
-**If the build (step 6) fails,** do not start the new code. Return to the old commit; the upgraded database works with it, so no restore is needed:
+**If the build (step 5) fails,** do not start the new code. Return to the old commit; the upgraded database works with it, so no restore is needed:
 
 ```bash
 git checkout <recorded commit>
@@ -314,7 +311,7 @@ npm install
 First switch the directory card off (**Admin Settings → Active Directory (LDAP)**), so no new `AD` accounts or sessions appear while you roll back. To stop using the directory without going back to older code, this is enough for new sign-ins; end open `AD` sessions by deactivating or deleting those accounts.
 
 1. While the new version is still running, delete every account whose source is `AD` on the Users page (transfer their buckets first). The old code cannot handle accounts without a password.
-2. Run the four commands above (`git checkout <recorded commit>` to `./app.sh restart`). The added columns can stay.
+2. Run the commands above (`git checkout <recorded commit>` to `./app.sh restart`). The added columns can stay.
 3. To upgrade again later, return to your branch first (for example `git checkout master`), then follow the upgrade steps.
 
 ### Restoring the backup
