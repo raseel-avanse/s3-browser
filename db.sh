@@ -82,7 +82,7 @@ case "$1" in
   backup)
     BACKUP_FILE="backup_$(date +%Y%m%d_%H%M%S).sql"
     echo "💾 Creating backup: $BACKUP_FILE"
-    docker exec s3-browser-postgres pg_dump -U s3admin s3browser > $BACKUP_FILE
+    (umask 077; docker exec s3-browser-postgres pg_dump -U s3admin s3browser > "$BACKUP_FILE")
     echo "✅ Backup created: $BACKUP_FILE"
     ;;
   
@@ -97,6 +97,12 @@ case "$1" in
     ;;
   
   migrate)
+    # Back up first. A failed backup stops the migration (set -e).
+    if [ "$(docker inspect -f '{{.State.Running}}' s3-browser-postgres 2>/dev/null)" = "true" ]; then
+      "$0" backup
+    else
+      echo "⚠️  Container s3-browser-postgres is not running: no backup taken."
+    fi
     echo "🔧 Running database migrations..."
     npm run db:migrate
     ;;
