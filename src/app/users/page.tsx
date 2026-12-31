@@ -10,8 +10,10 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { Plus, Trash, Loader2, Users, Key, ShieldCheck } from 'lucide-react';
-import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from '@/components/ui/alert-dialog';
+import { Plus, Trash, Loader2, Users, Key, ShieldCheck, MoreHorizontal, ArrowRightLeft, UserX, UserCheck } from 'lucide-react';
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import { rowActions, eligibleRecipients, deleteConfirmation, bucketCountLabel, SOURCE_LABELS, type AccountSummary } from '@/lib/user-actions';
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
@@ -22,11 +24,9 @@ import { useToast } from '@/hooks/use-toast';
 
 type UserRole = 'viewer' | 'uploader' | 'bucket-creator' | 'admin';
 
-interface ApiUser {
-  id: number;
-  username: string;
-  role: UserRole;
-  is_active: boolean;
+interface ApiUser extends AccountSummary {
+  display_name: string | null;
+  email: string | null;
   must_change_password: boolean;
   created_at: string;
 }
@@ -159,8 +159,11 @@ const ResetPasswordForm = ({ username, onSave, onCancel }: { username: string; o
 };
 
 export default function UserManagementPage() {
-  const { isAuthenticated, isAdmin, isLoading: isAuthLoading } = useAuth();
+  const { user: currentUser, isAuthenticated, isAdmin, isLoading: isAuthLoading } = useAuth();
   const [users, setUsers] = useState<ApiUser[]>([]);
+  const [deleteUserTarget, setDeleteUserTarget] = useState<ApiUser | null>(null);
+  const [transferUser, setTransferUser] = useState<ApiUser | null>(null);
+  const [recipientId, setRecipientId] = useState('');
   const [isLoadingUsers, setIsLoadingUsers] = useState(false);
   const [roleDialogUser, setRoleDialogUser] = useState<ApiUser | null>(null);
   const [pendingRole, setPendingRole] = useState<UserRole>('viewer');
@@ -290,17 +293,71 @@ export default function UserManagementPage() {
         fetchUsers();
       } else {
         toast({ variant: 'destructive', title: 'Error', description: data.error || 'Failed to delete user.' });
+        fetchUsers();
       }
     } catch {
       toast({ variant: 'destructive', title: 'Error', description: 'An error occurred.' });
     }
   };
 
+  const handleToggleStatus = async (user: ApiUser) => {
+    try {
+      const response = await fetch(`/api/users/${user.id}/toggle-status`, {
+        method: 'POST',
+        credentials: 'include',
+      });
+
+      const data = await response.json();
+
+      if (response.ok) {
+        toast({ title: 'Success', description: `User "${user.username}" ${data.user.is_active ? 'reactivated' : 'deactivated'}.`, duration: 1500 });
+        fetchUsers();
+      } else {
+        toast({ variant: 'destructive', title: 'Error', description: data.error || 'Failed to update user.' });
+      }
+    } catch {
+      toast({ variant: 'destructive', title: 'Error', description: 'An error occurred.' });
+    }
+  };
+
+  const openTransfer = (user: ApiUser) => {
+    setRecipientId('');
+    setTransferUser(user);
+  };
+
+  const handleTransfer = async () => {
+    if (!transferUser || !recipientId) return;
+
+    try {
+      const response = await fetch(`/api/users/${transferUser.id}/transfer-buckets`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ recipientId: Number(recipientId) }),
+        credentials: 'include',
+      });
+
+      const data = await response.json();
+
+      if (response.ok) {
+        toast({ title: 'Success', description: `Transferred ${bucketCountLabel(data.count)} from "${transferUser.username}".`, duration: 2000 });
+        setTransferUser(null);
+        fetchUsers();
+      } else {
+        toast({ variant: 'destructive', title: 'Error', description: data.error || 'Failed to transfer buckets.' });
+      }
+    } catch {
+      toast({ variant: 'destructive', title: 'Error', description: 'An error occurred.' });
+    }
+  };
+
+  const confirmation = deleteUserTarget ? deleteConfirmation(deleteUserTarget) : null;
+  const recipients = transferUser ? eligibleRecipients(users, transferUser.id) : [];
+
   return (
     <div className="min-h-screen skeu-bg app-content">
       <AppSidebar title="User Management" titleIcon={<Users className="h-5 w-5" />} />
       <main className="p-4 md:p-8">
-        <Card className="w-full max-w-4xl mx-auto">
+        <Card className="w-full max-w-5xl mx-auto">
           <CardHeader className="flex flex-row justify-between items-center">
             <div>
               <CardTitle className="text-2xl flex items-center gap-2"><Users /> User Management</CardTitle>
@@ -329,70 +386,99 @@ export default function UserManagementPage() {
                 <TableHeader>
                   <TableRow>
                     <TableHead>Username</TableHead>
+                    <TableHead>Name / email</TableHead>
+                    <TableHead>Source</TableHead>
                     <TableHead>Role</TableHead>
                     <TableHead>Status</TableHead>
                     <TableHead className="text-right">Actions</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {users.map(u => (
-                    <TableRow key={u.id}>
+                  {users.map(u => {
+                    const actions = rowActions(u, currentUser?.username);
+                    return (
+                    <TableRow key={u.id} data-testid={`user-row-${u.username}`}>
                       <TableCell className="font-medium">{u.username}</TableCell>
+                      <TableCell data-testid={`user-identity-${u.username}`}>
+                        {u.display_name || u.email ? (
+                          <>
+                            {u.display_name && <div>{u.display_name}</div>}
+                            {u.email && <div className="text-xs text-muted-foreground">{u.email}</div>}
+                          </>
+                        ) : (
+                          <span className="text-muted-foreground">—</span>
+                        )}
+                      </TableCell>
+                      <TableCell data-testid={`user-source-${u.username}`}>{SOURCE_LABELS[u.source]}</TableCell>
                       <TableCell>
                         <Badge className={roleBadgeClass[u.role ?? 'viewer']}>
                           {roleLabels[u.role ?? 'viewer']}
                         </Badge>
                       </TableCell>
-                      <TableCell>
-                        {u.must_change_password && (
-                          <Badge variant="outline" className="text-amber-600 border-amber-400">Must change password</Badge>
-                        )}
-                      </TableCell>
-                      <TableCell className="text-right">
-                        <div className="flex gap-2 justify-end">
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            onClick={() => setResetPasswordUser(u)}
-                            title="Reset Password"
-                          >
-                            <Key className="h-4 w-4" />
-                          </Button>
-                          {u.username !== 'admin' && (
-                            <>
-                              <Button
-                                variant="ghost"
-                                size="icon"
-                                title="Change Role"
-                                onClick={() => { setRoleDialogUser(u); setPendingRole(u.role ?? 'viewer'); }}
-                              >
-                                <ShieldCheck className="h-4 w-4" />
-                              </Button>
-                              <AlertDialog>
-                                <AlertDialogTrigger asChild>
-                                  <Button variant="ghost" size="icon" className="text-destructive hover:text-destructive">
-                                    <Trash className="h-4 w-4" />
-                                  </Button>
-                                </AlertDialogTrigger>
-                                <AlertDialogContent>
-                                  <AlertDialogHeader>
-                                    <AlertDialogTitle>Are you sure?</AlertDialogTitle>
-                                    <AlertDialogDescription>
-                                      This will permanently delete the user "{u.username}". This action cannot be undone.
-                                    </AlertDialogDescription>
-                                  </AlertDialogHeader>
-                                  <AlertDialogFooter>
-                                    <AlertDialogCancel>Cancel</AlertDialogCancel>
-                                    <AlertDialogAction onClick={() => handleDeleteUser(u)} className="bg-destructive hover:bg-destructive/90">Delete</AlertDialogAction>
-                                  </AlertDialogFooter>
-                                </AlertDialogContent>
-                              </AlertDialog>
-                            </>
+                      <TableCell data-testid={`user-status-${u.username}`}>
+                        <div className="flex flex-col items-start gap-1">
+                          <span className={u.is_active ? '' : 'text-muted-foreground'}>
+                            {u.is_active ? 'Active' : 'Deactivated'}
+                          </span>
+                          {u.must_change_password && (
+                            <Badge variant="outline" className="text-amber-600 border-amber-400">Must change password</Badge>
                           )}
                         </div>
                       </TableCell>
+                      <TableCell className="text-right">
+                        <DropdownMenu modal={false}>
+                          <DropdownMenuTrigger asChild>
+                            <Button variant="ghost" size="icon" title="Actions" data-testid={`user-actions-${u.username}`}>
+                              <MoreHorizontal className="h-4 w-4" />
+                            </Button>
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent align="end">
+                            {actions.changeRole && (
+                              <DropdownMenuItem
+                                data-testid="action-change-role"
+                                onSelect={() => { setRoleDialogUser(u); setPendingRole(u.role ?? 'viewer'); }}
+                              >
+                                <ShieldCheck className="mr-2 h-4 w-4" /> Change role
+                              </DropdownMenuItem>
+                            )}
+                            {actions.resetPassword && (
+                              <DropdownMenuItem data-testid="action-reset-password" onSelect={() => setResetPasswordUser(u)}>
+                                <Key className="mr-2 h-4 w-4" /> Reset password
+                              </DropdownMenuItem>
+                            )}
+                            {actions.transferBuckets && (
+                              <DropdownMenuItem
+                                data-testid="action-transfer-buckets"
+                                disabled={!actions.canTransfer}
+                                onSelect={() => openTransfer(u)}
+                              >
+                                <ArrowRightLeft className="mr-2 h-4 w-4" /> Transfer buckets
+                              </DropdownMenuItem>
+                            )}
+                            {actions.toggleStatus && (
+                              <DropdownMenuItem data-testid="action-toggle-status" onSelect={() => handleToggleStatus(u)}>
+                                {u.is_active ? (
+                                  <><UserX className="mr-2 h-4 w-4" /> Deactivate</>
+                                ) : (
+                                  <><UserCheck className="mr-2 h-4 w-4" /> Reactivate</>
+                                )}
+                              </DropdownMenuItem>
+                            )}
+                            {actions.remove && (
+                              <DropdownMenuItem
+                                data-testid="action-delete"
+                                className="text-destructive focus:text-destructive"
+                                onSelect={() => setDeleteUserTarget(u)}
+                              >
+                                <Trash className="mr-2 h-4 w-4" /> Delete
+                              </DropdownMenuItem>
+                            )}
+                          </DropdownMenuContent>
+                        </DropdownMenu>
+                      </TableCell>
                     </TableRow>
-                  ))}
+                    );
+                  })}
                 </TableBody>
               </Table>
             )}
@@ -416,6 +502,77 @@ export default function UserManagementPage() {
           )}
         </DialogContent>
       </Dialog>
+
+      {/* Transfer Buckets Dialog */}
+      <Dialog open={!!transferUser} onOpenChange={(open) => { if (!open) setTransferUser(null); }}>
+        <DialogContent className="sm:max-w-[425px]" data-testid="transfer-dialog">
+          <DialogHeader>
+            <DialogTitle>Transfer buckets from {transferUser?.username}</DialogTitle>
+            <DialogDescription>
+              {transferUser && `${bucketCountLabel(transferUser.bucket_aliases.length)}: ${transferUser.bucket_aliases.join(', ')}`}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4 py-2">
+            <Select value={recipientId} onValueChange={setRecipientId}>
+              <SelectTrigger data-testid="transfer-recipient">
+                <SelectValue placeholder="New owner: choose a user" />
+              </SelectTrigger>
+              <SelectContent>
+                {recipients.map(r => (
+                  <SelectItem key={r.id} value={String(r.id)}>{r.username}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            {recipients.length === 0 && (
+              <p className="text-sm text-destructive">No active bucket creator or admin is available.</p>
+            )}
+            <p className="text-sm text-muted-foreground">Sharing and credentials are kept.</p>
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" onClick={() => setTransferUser(null)}>Cancel</Button>
+              <Button onClick={handleTransfer} disabled={!recipientId} data-testid="transfer-confirm">Transfer</Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Delete Confirmation */}
+      <AlertDialog open={!!deleteUserTarget} onOpenChange={(open) => { if (!open) setDeleteUserTarget(null); }}>
+        <AlertDialogContent data-testid="delete-dialog">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete user {deleteUserTarget?.username}?</AlertDialogTitle>
+            <AlertDialogDescription asChild>
+              <div>
+                {confirmation?.blocked ? (
+                  <p>{confirmation.blocked}</p>
+                ) : (
+                  <ul className="list-disc space-y-1 pl-5">
+                    {confirmation?.warnings.map(w => <li key={w}>{w}</li>)}
+                  </ul>
+                )}
+              </div>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            {confirmation?.blocked ? (
+              <AlertDialogAction
+                data-testid="delete-transfer"
+                onClick={() => deleteUserTarget && openTransfer(deleteUserTarget)}
+              >
+                Transfer buckets
+              </AlertDialogAction>
+            ) : (
+              <AlertDialogAction
+                data-testid="delete-confirm"
+                onClick={() => deleteUserTarget && handleDeleteUser(deleteUserTarget)}
+                className="bg-destructive hover:bg-destructive/90"
+              >
+                Delete user
+              </AlertDialogAction>
+            )}
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       {/* Change Role Dialog */}
       <Dialog open={!!roleDialogUser} onOpenChange={(open) => { if (!open) setRoleDialogUser(null); }}>

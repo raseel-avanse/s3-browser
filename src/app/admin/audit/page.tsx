@@ -51,13 +51,17 @@ const ACTION_CATEGORIES = [
   { label: 'Bucket Unassigned', value: 'bucket.unassigned' },
   { label: '— Users —', value: '_divider_users', disabled: true },
   { label: 'User Created', value: 'user.created' },
+  { label: 'User Auto-Created', value: 'user.auto_create' },
   { label: 'User Updated', value: 'user.updated' },
   { label: 'User Deleted', value: 'user.deleted' },
   { label: 'User Activated', value: 'user.activated' },
   { label: 'User Deactivated', value: 'user.deactivated' },
+  { label: 'Buckets Transferred', value: 'bucket.transferred' },
   { label: '— Settings —', value: '_divider_settings', disabled: true },
   { label: 'Logo Uploaded', value: 'settings.logo_upload' },
   { label: 'Logo Removed', value: 'settings.logo_remove' },
+  { label: 'Directory Settings Saved', value: 'settings.directory_update' },
+  { label: 'Directory Connection Test', value: 'settings.directory_test' },
 ];
 
 const ACTION_COLORS: Record<string, string> = {
@@ -83,13 +87,17 @@ const ACTION_COLORS: Record<string, string> = {
   'bucket.unassigned':       'bg-orange-100 text-orange-800',
   // Users
   'user.created':            'bg-green-100 text-green-800',
+  'user.auto_create':        'bg-teal-100 text-teal-800',
   'user.updated':            'bg-blue-100 text-blue-800',
   'user.deleted':            'bg-red-100 text-red-800',
   'user.activated':          'bg-emerald-100 text-emerald-800',
   'user.deactivated':        'bg-slate-100 text-slate-700',
+  'bucket.transferred':      'bg-purple-100 text-purple-800',
   // Settings
   'settings.logo_upload':    'bg-indigo-100 text-indigo-800',
   'settings.logo_remove':    'bg-slate-100 text-slate-700',
+  'settings.directory_update': 'bg-indigo-100 text-indigo-800',
+  'settings.directory_test':   'bg-sky-100 text-sky-800',
 };
 
 function formatTs(ts: string) {
@@ -112,6 +120,8 @@ function formatDetails(details: Record<string, any> | null): string {
   if (details.content_type) parts.push(details.content_type);
   if (details.item_count) parts.push(`${details.item_count} items`);
   if (details.target_username) parts.push(`→ ${details.target_username}`);
+  if (details.from_username) parts.push(`${details.from_username} → ${details.to_username}`);
+  if (details.bucket_count !== undefined) parts.push(`${details.bucket_count} buckets`);
   if (details.bucket_name) parts.push(`bucket: ${details.bucket_name}`);
   if (details.target_user) parts.push(`→ ${details.target_user}`);
   if (details.target_role) parts.push(`role: ${details.target_role}`);

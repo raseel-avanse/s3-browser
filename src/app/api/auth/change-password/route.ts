@@ -11,7 +11,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Not authenticated' }, { status: 401 });
     }
 
-    const user = await validateSession(sessionToken);
+    const user = await validateSession(sessionToken, { allowPendingPasswordChange: true });
     if (!user) {
       return NextResponse.json({ error: 'Invalid session' }, { status: 401 });
     }
@@ -65,6 +65,10 @@ export async function POST(request: NextRequest) {
 
     // Create new session after password change
     const newSession = await createSession(user.id);
+    if (!newSession) {
+      // Deactivated while the password was being changed.
+      return NextResponse.json({ error: 'Invalid session' }, { status: 401 });
+    }
     cookieStore.set('session_token', newSession.session_token, {
       httpOnly: true,
       secure: process.env.NODE_ENV === 'production',

@@ -2,12 +2,18 @@ import { NextRequest, NextResponse } from 'next/server';
 import { authenticate } from '@/lib/auth';
 import { cookies } from 'next/headers';
 
+const REFUSALS = {
+  invalid: { status: 401, error: 'Invalid username or password' },
+  throttled: { status: 429, error: 'Too many attempts, try again later' },
+  unavailable: { status: 503, error: 'Directory unavailable, try again later' },
+} as const;
+
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
-    const { username, password } = body;
+    const { username, password } = body ?? {};
 
-    if (!username || !password) {
+    if (typeof username !== 'string' || typeof password !== 'string' || !username || !password) {
       return NextResponse.json(
         { error: 'Username and password are required' },
         { status: 400 }
@@ -21,11 +27,9 @@ export async function POST(request: NextRequest) {
     // Authenticate
     const result = await authenticate(username, password, ipAddress, userAgent);
 
-    if (!result) {
-      return NextResponse.json(
-        { error: 'Invalid username or password' },
-        { status: 401 }
-      );
+    if (result.status !== 'success') {
+      const { status, error } = REFUSALS[result.status];
+      return NextResponse.json({ error }, { status });
     }
 
     const { user, session } = result;
